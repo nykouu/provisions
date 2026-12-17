@@ -499,6 +499,7 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
           {scene && !file && (
             <Details
               scene={scene}
+              screen={SHAPES[loaded!.shape]!}
               choice={choice}
               onSelect={setSelected}
               onOpenFile={setFile}

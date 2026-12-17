@@ -136,6 +136,7 @@ export type Change =
   | { do: 'place'; id: string; from: Area; to: Area; letters: boolean }
   | { do: 'anchor'; id: string; across: number; down: number }
   | { do: 'letters'; id: string; pixels: number }
+  | { do: 'colour'; id: string; part: 'letters' | 'background' | 'picture'; colour: Colour }
   | { do: 'set'; id: string; key: string; value: string }
   | { do: 'reset'; id: string }
   | { do: 'picture'; id: string; name: string }

@@ -1,5 +1,5 @@
 // Works out what can be seen, clicked and said about a screen. No drawing.
-import type { Area, Element, View } from './api';
+import type { Area, Colour, Element, View } from './api';
 import type { Anchor } from './kit/kit';
 
 /** What the person has switched on or off, by element id. */
@@ -198,6 +198,21 @@ export class Scene {
     const long = e.name.length * 13 + 28;
     const start = left + { left: 0, center: (w - long) / 2, right: w - long }[this.label(e)];
     return y < top + 46 && x >= start && x < start + long;
+  }
+
+  /** The colours that can be seen, most used first. */
+  colours(): Colour[] {
+    const found = new Map<string, { colour: Colour; count: number }>();
+    for (const e of this.visible()) {
+      for (const colour of [e.text?.colour, e.fill, e.picture?.tint]) {
+        if (!colour || colour[3] === 0) continue;
+        const one = found.get(colour.join());
+        if (one) one.count += 1;
+        else found.set(colour.join(), { colour, count: 1 });
+      }
+    }
+    const sorted = [...found.values()].sort((a, b) => b.count - a.count);
+    return sorted.slice(0, 14).map((one) => one.colour);
   }
 
   /** Whether it takes up the whole screen, like a backdrop. */

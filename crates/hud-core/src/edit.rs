@@ -45,7 +45,16 @@ pub enum Change {
         /// 0 for top, 1 for the middle, 2 for the bottom.
         down: u8,
     },
-    /// Makes an element's letters this many pixels tall.
+    /// Changes a colour.
+    Colour {
+        /// Which element.
+        id: String,
+        /// What has the colour.
+        part: Painted,
+        /// Red, green, blue and opacity.
+        colour: [u8; 4],
+    },
+    /// Makes an element's letters exactly this many pixels tall.
     Letters {
         /// Which element.
         id: String,
@@ -126,6 +135,45 @@ pub enum Change {
         id: String,
     },
 }
+
+/// Something that has a colour.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Painted {
+    /// The letters of some words.
+    Letters,
+    /// What's behind an element.
+    Background,
+    /// A picture, whose own colours are multiplied by this one.
+    Picture,
+}
+
+/// What a change can give an element, which is also what goes back on a reset.
+const KEPT: [&str; 23] = [
+    "xpos",
+    "ypos",
+    "zpos",
+    "wide",
+    "tall",
+    "font",
+    "image",
+    "teambg_1",
+    "teambg_2",
+    "teambg_3",
+    "labelText",
+    "textAlignment",
+    "visible",
+    "fgcolor",
+    "fgcolor_override",
+    "defaultFgColor_override",
+    "fillcolor",
+    "bgcolor_override",
+    "defaultBgColor_override",
+    "paintbackground",
+    "drawcolor",
+    "iconColor",
+    "image_drawcolor",
+];
 
 /// Where the edits stand.
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -285,11 +333,37 @@ impl Hud {
             }
             Change::Letters { id, pixels } => {
                 let panel = find(id)?;
-                let font = edit.font(self, panel).ok_or(ChangeError::Locked)?;
-                let factor = pixels / f64::from(font.max(1));
-                let sets = edit.scale_letters(self, &[panel], factor)?;
-                if sets.is_empty() {
-                    return Err(ChangeError::Locked);
+                let font = scene.panel(panel).setting("font").map(str::to_owned);
+                let font = font.ok_or(ChangeError::Locked)?;
+                let height = scene.panel(Scene::ROOT).rect.height;
+                let pixels = pixels.round().clamp(1.0, 2000.0) as i32;
+                let value = scheme::font_in_pixels(self, &font, pixels, height)
+                    .map_err(|error| ChangeError::File(scheme::FILE.to_owned(), error))?;
+                edit.write(
+                    self,
+                    &[Set {
+                        panel,
+                        key: "font",
+                        value,
+                    }],
+                )
+            }
+            Change::Colour { id, part, colour } => {
+                let (panel, key) =
+                    view::colour_key(&scene, find(id)?, *part).ok_or(ChangeError::Locked)?;
+                let [r, g, b, a] = colour;
+                let mut sets = vec![Set {
+                    panel,
+                    key,
+                    value: format!("{r} {g} {b} {a}"),
+                }];
+                let off = scene.panel(panel).setting("paintbackground");
+                if key == "bgcolor_override" && off.is_some_and(|v| units::whole(v) == 0) {
+                    sets.push(Set {
+                        panel,
+                        key: "paintbackground",
+                        value: "1".to_owned(),
+                    });
                 }
                 edit.write(self, &sets)
             }
@@ -412,31 +486,27 @@ impl Hud {
                     .map(|(panel, id)| (id, panel))
                     .collect();
                 let mut sets = Vec::new();
+                let mut extra = Vec::new();
                 for panel in edit.inside(panel) {
                     let Some(&was) = old_ids.get(&ids[&panel]) else {
                         continue;
                     };
-                    for key in [
-                        "xpos",
-                        "ypos",
-                        "wide",
-                        "tall",
-                        "font",
-                        "image",
-                        "teambg_1",
-                        "teambg_2",
-                        "teambg_3",
-                        "labelText",
-                        "visible",
-                    ] {
-                        let Some(value) = old.panel(was).setting(key) else {
-                            continue;
-                        };
-                        if scene.panel(panel).setting(key) != Some(value) {
-                            let value = value.to_owned();
-                            sets.push(Set { panel, key, value });
+                    for key in KEPT {
+                        let now = scene.panel(panel).setting(key);
+                        match old.panel(was).setting(key) {
+                            Some(value) if now != Some(value) => {
+                                let value = value.to_owned();
+                                sets.push(Set { panel, key, value });
+                            }
+                            None if now.is_some() => extra.push((panel, key)),
+                            _ => {}
                         }
                     }
+                }
+                // Taking lines out moves what's after them, so the rest is
+                // worked out again after that.
+                if !extra.is_empty() && edit.take_out(self, &extra)? {
+                    return self.make(request, change);
                 }
                 edit.write(self, &sets)
             }
@@ -921,6 +991,31 @@ impl Edit<'_> {
             hud.put(path, Some(doc.to_bytes()));
         }
         Ok(())
+    }
+
+    /// Takes values out of the HUD's own files. Says whether there were any.
+    fn take_out(&self, hud: &mut Hud, list: &[(PanelId, &str)]) -> Result<bool, ChangeError> {
+        let mut by_file: BTreeMap<&str, BTreeSet<Reverse<NodeId>>> = BTreeMap::new();
+        for &(panel, key) in list {
+            let settings = &self.scene.panel(panel).settings;
+            for setting in settings.iter().filter(|s| s.key.eq_ignore_ascii_case(key)) {
+                let files = &self.scene.layouts()[setting.layout].files;
+                // What's shared with other files wasn't added by a change.
+                if setting.origin.file == 0 {
+                    let nodes = by_file.entry(&files[0]).or_default();
+                    nodes.insert(Reverse(setting.origin.node));
+                }
+            }
+        }
+        for (path, nodes) in &by_file {
+            let refuse = |error| ChangeError::File((*path).to_owned(), error);
+            let mut doc = Document::parse(hud.read(path).ok_or(ChangeError::Gone)?);
+            for &Reverse(node) in nodes {
+                doc.remove(node).map_err(refuse)?;
+            }
+            hud.put(path, Some(doc.to_bytes()));
+        }
+        Ok(!by_file.is_empty())
     }
 
     /// How tall a panel's letters are, in pixels.

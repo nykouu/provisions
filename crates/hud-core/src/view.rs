@@ -8,6 +8,7 @@ use hud_layout::{game, units, Panel, PanelId, Rect, Scene, Screen};
 use serde::{Deserialize, Serialize};
 
 use crate::catalogue::{self, Group, Part};
+use crate::edit::Painted;
 use crate::moment::Moment;
 use crate::scheme::{Border, Colour};
 use crate::{pictures, Hud, Owner};
@@ -1002,6 +1003,52 @@ impl<'a> Builder<'a> {
         self.view.elements.sort_by_key(|e| place[e.id.as_str()]);
         self.view
     }
+}
+
+/// Which value decides a colour, and the panel that has it. It's the one that
+/// shows now, or else the one that the game would use.
+pub(crate) fn colour_key(
+    scene: &Scene,
+    id: PanelId,
+    part: Painted,
+) -> Option<(PanelId, &'static str)> {
+    let panel = scene.panel(id);
+    let first = |keys: &[&'static str]| keys.iter().copied().find(|k| panel.setting(k).is_some());
+    let key = match part {
+        Painted::Letters => first(&["fgcolor_override", "defaultFgColor_override", "fgcolor"])
+            .unwrap_or(if is_button(panel) {
+                "defaultFgColor_override"
+            } else if is_control(panel, "CExLabel") {
+                "fgcolor"
+            } else {
+                "fgcolor_override"
+            }),
+        Painted::Background => {
+            let paints = panel
+                .setting("paintbackground")
+                .is_none_or(|v| units::whole(v) != 0);
+            let shown = first(&["fillcolor", "bgcolor_override", "defaultBgColor_override"]);
+            shown
+                .filter(|&key| paints || key == "fillcolor")
+                .unwrap_or(if is_button(panel) {
+                    "defaultBgColor_override"
+                } else if is_control(panel, "ImagePanel") {
+                    "fillcolor"
+                } else {
+                    "bgcolor_override"
+                })
+        }
+        Painted::Picture if is_control(panel, "CIconPanel") => "iconColor",
+        Painted::Picture if panel.name.eq_ignore_ascii_case("SubImage") => {
+            // A button says what colour its own picture is.
+            let button = panel
+                .parent
+                .filter(|_| panel.setting("drawcolor").is_none())?;
+            return Some((button, "image_drawcolor"));
+        }
+        Painted::Picture => "drawcolor",
+    };
+    Some((id, key))
 }
 
 fn is_always(panel: &Panel) -> bool {

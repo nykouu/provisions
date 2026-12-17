@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use base64::prelude::{Engine, BASE64_STANDARD};
 use hud_core::assets::{self, Installed};
-use hud_core::edit::Change;
+use hud_core::edit::{Change, Painted};
 use hud_core::save::{self, SaveError};
 use hud_core::view::{describe, Element, Kind, Request, View};
 use hud_core::{steam, Game, Hud, Moment, Owner};
@@ -134,7 +134,17 @@ pub(crate) fn list() -> Value {
             "Writes an element's letters in another font, copying it into the HUD if needed.",
             true, json!({ "id": id, "family": { "type": "string" }, "everywhere": { "type": "boolean", "description": "Change everything that uses the same font, not only this." } }), &["id", "family"], edits.clone()
         ),
-        tool("set_letter_size", "Change letter size", "Makes an element's letters this many pixels tall.", true, json!({ "id": id, "pixels": { "type": "number" } }), &["id", "pixels"], edits.clone()),
+        tool(
+            "set_colour", "Change a colour",
+            "Sets a colour of an element: its letters, its background, or a tint that its picture is multiplied by.",
+            true, json!({
+                "id": id,
+                "part": { "type": "string", "enum": ["letters", "background", "picture"] },
+                "red": { "type": "integer" }, "green": { "type": "integer" }, "blue": { "type": "integer" },
+                "opacity": { "type": "integer", "description": "From 0 to 255. Solid if left out." }
+            }), &["id", "part", "red", "green", "blue"], edits.clone()
+        ),
+        tool("set_letter_size", "Change letter size", "Makes an element's letters exactly this many pixels tall, at this screen height.", true, json!({ "id": id, "pixels": { "type": "number" } }), &["id", "pixels"], edits.clone()),
         tool("reset_element", "Reset an element", "Puts an element back as it was when the HUD was opened.", true, json!({ "id": id }), &["id"], edits.clone()),
         tool("list_files", "List files", "Lists the HUD's own text files.", false, json!({ "game": { "type": "boolean", "description": "Also list TF2's files that the HUD could replace." } }), &[], reads.clone()),
         tool("read_file", "Read a file", "Reads one of the HUD's text files, or TF2's if the HUD doesn't have it.", false, json!({ "path": { "type": "string" } }), &["path"], reads),
@@ -571,6 +581,11 @@ fn to_change(name: &str, arguments: &Value) -> Option<Result<Change, String>> {
         "set_letter_size" => {
             read(arguments).map(|Letters { id, pixels }| Change::Letters { id, pixels })
         }
+        "set_colour" => read(arguments).map(|c: Paint| Change::Colour {
+            id: c.id,
+            part: c.part,
+            colour: [c.red, c.green, c.blue, c.opacity.unwrap_or(255)],
+        }),
         "reset_element" => read(arguments).map(|Id { id }| Change::Reset { id }),
         "stack_element" => read(arguments).map(|Stack { id, front }| Change::Stack { id, front }),
         "remove_element" => read(arguments).map(|Id { id }| Change::Remove { id }),
@@ -642,6 +657,16 @@ struct Value_ {
     id: String,
     key: String,
     value: String,
+}
+
+#[derive(Deserialize)]
+struct Paint {
+    id: String,
+    part: Painted,
+    red: u8,
+    green: u8,
+    blue: u8,
+    opacity: Option<u8>,
 }
 
 #[derive(Deserialize)]

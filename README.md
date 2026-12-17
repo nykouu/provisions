@@ -93,6 +93,10 @@ console are reported as missing.
   Alt to stop that. The arrow keys nudge, and Shift makes them jump.
 - **Click again** to pick one part of a group.
 - **Drag the yellow corner**, or use Smaller and Bigger, to resize.
+- **Type exact numbers** for an element's place and size, and for its letters in
+  pixels. Arrow keys in a box go up and down, and Shift goes ten times as far.
+- **Colour** opens a picker for letters, backgrounds and picture tints, with RGB,
+  opacity and hex values.
 - **Sticks to** decides which side something stays near on other screen shapes.
 - Under **Advanced** are the raw values from the files, which you can type over.
 - **Compact** switches to TF2's minimal HUD, which has its own places. It starts

@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use common::Folder;
-use hud_core::edit::{Change, ChangeError};
+use hud_core::edit::{Change, ChangeError, Painted};
 use hud_core::save::{self, Backups, SaveError};
 use hud_core::view::{describe, Element, Kind, Request, View};
 use hud_core::{Clip, Game, Hud, Moment, Owner, Picture};
@@ -273,6 +273,82 @@ fn letters_change_by_themselves() {
     hud.change(request(false), &change, "").unwrap();
     let view = look(&hud, false);
     assert_eq!(find(&view, "AmmoInClip").text.as_ref().unwrap().pixels, 28);
+}
+
+#[test]
+fn letters_can_be_any_number_of_pixels() {
+    let folder = Folder::new("exact", FILES);
+    let mut hud = mine(&folder);
+    let id = id_of(&hud, "AmmoInClip");
+    let tall = |hud: &Hud, height: i32| {
+        let on = Request {
+            width: height * 16 / 9,
+            height,
+            ..request(false)
+        };
+        let view = describe(hud, on).unwrap();
+        let pixels = find(&view, "AmmoInClip").text.as_ref().unwrap().pixels;
+        pixels
+    };
+    let on = Request {
+        width: 1920,
+        height: 1080,
+        ..request(false)
+    };
+    for pixels in 30..60 {
+        let id = id.clone();
+        let change = Change::Letters {
+            id,
+            pixels: f64::from(pixels),
+        };
+        hud.change(on, &change, "").unwrap();
+        assert_eq!(tall(&hud, 1080), pixels);
+    }
+    // 59 pixels of 1080 are 79 of 1440, and somewhere near that elsewhere.
+    assert_eq!(tall(&hud, 1440), 79);
+    assert!((tall(&hud, 1111) - 61).abs() <= 1);
+    // Only the font that's in use stays.
+    let scheme = hud.text("resource/clientscheme.res").unwrap();
+    assert_eq!(scheme.matches("_Provisions").count(), 1, "{scheme}");
+    // Scaling it later starts from the same font.
+    let change = Change::Letters { id, pixels: 45.0 };
+    hud.change(on, &change, "").unwrap();
+    let text = hud.text("resource/clientscheme.res").unwrap();
+    assert!(
+        text.contains("Big_Provisions20") && !text.contains("px1080"),
+        "{text}"
+    );
+}
+
+#[test]
+fn colours_change_and_go_back() {
+    let folder = Folder::new("colour", FILES);
+    let mut hud = mine(&folder);
+    let before = hud.text(HEALTH).unwrap();
+    let id = id_of(&hud, "PlayerStatusHealthValue");
+    do_it(
+        &mut hud,
+        Change::Set {
+            id: id.clone(),
+            key: "labelText".into(),
+            value: "Hi".into(),
+        },
+    );
+    for (part, colour) in [
+        (Painted::Letters, [10, 20, 30, 255]),
+        (Painted::Background, [1, 2, 3, 128]),
+    ] {
+        let id = id.clone();
+        do_it(&mut hud, Change::Colour { id, part, colour });
+    }
+    let view = look(&hud, false);
+    let words = find(&view, "PlayerStatusHealthValue");
+    assert_eq!(words.text.as_ref().unwrap().colour, [10, 20, 30, 255]);
+    assert_eq!(words.fill, Some([1, 2, 3, 128]));
+    let text = hud.text(HEALTH).unwrap();
+    assert!(text.contains("\"fgcolor\"\t\"10 20 30 255\""), "{text}");
+    do_it(&mut hud, Change::Reset { id });
+    assert_eq!(hud.text(HEALTH).unwrap(), before);
 }
 
 #[test]

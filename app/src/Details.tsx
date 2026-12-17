@@ -1,16 +1,20 @@
 // What's known about the chosen thing: plain words on top, raw values below.
 import { useState } from 'react';
-import type { Change, Element, Setting, Source } from './api';
-import { Advanced, AnchorPad, Button, Notice } from './kit/kit';
+import type { Change, Colour, Element, Setting, Source } from './api';
+import { ColourRow } from './ColourRow';
+import { Advanced, AnchorPad, Button, Notice, Segmented } from './kit/kit';
+import { NumberBox } from './NumberBox';
 import { grow, sides, type Scene } from './scene';
 
 interface Props {
   scene: Scene;
+  /** Size of the screen that's being shown, in pixels. */
+  screen: { width: number; height: number };
   choice: Element | undefined;
   onSelect: (id: string) => void;
   onOpenFile: (source: Source) => void;
   /** Changes with the same label are undone together. */
-  onChange: (change: Change, label?: string) => void;
+  onChange: (change: Change, label?: string) => Promise<void>;
   onPicture: (e: Element) => void;
   /** Adds to a group, or on its own if there's none. */
   onAddPicture: (e: Element | null) => void;
@@ -59,8 +63,22 @@ export function Details(props: Props) {
       { do: 'place', id, from: extent, to: grow(extent, factor, anchor), letters: everything.length > 0 },
       `size ${id}`,
     );
-  const letters = (factor: number) =>
-    choice.text && onChange({ do: 'letters', id, pixels: choice.text.pixels * factor }, `letters ${id}`);
+  const place = (side: 0 | 1 | 2 | 3, value: number) => {
+    const to = [...extent] as typeof extent;
+    to[side] = value;
+    // What's in a group would look squashed, so groups keep their shape.
+    if (side >= 2 && everything.length > 0) {
+      const factor = value / extent[side];
+      [to[2], to[3]] = [extent[2] * factor, extent[3] * factor];
+    }
+    void onChange({ do: 'place', id, from: extent, to, letters: side >= 2 && everything.length > 0 }, `type ${side} ${id}`);
+  };
+  // Files hold whole steps of 1/480 of the screen's height.
+  const step = props.screen.height / 480;
+  const letters = (pixels: number) => onChange({ do: 'letters', id, pixels }, `letters ${id}`);
+  const paint = (part: 'letters' | 'background' | 'picture') => (colour: Colour) =>
+    onChange({ do: 'colour', id, part, colour }, `colour ${part} ${id}`);
+  const nearby = scene.colours();
   return (
     <div className="details">
       <div>
@@ -125,7 +143,13 @@ export function Details(props: Props) {
 
       {!choice.locked && (
         <section>
-          <h2 className="hk-label">Size</h2>
+          <h2 className="hk-label">Place and size</h2>
+          <div className="numbers">
+            <NumberBox label="X" unit="px" step={step} value={x!} onChange={(to) => place(0, to)} />
+            <NumberBox label="Y" unit="px" step={step} value={y!} onChange={(to) => place(1, to)} />
+            <NumberBox label="W" unit="px" step={step} min={1} value={width!} onChange={(to) => place(2, to)} />
+            <NumberBox label="H" unit="px" step={step} min={1} value={height!} onChange={(to) => place(3, to)} />
+          </div>
           <div className="pair">
             <Button kind="plate" onClick={() => resize(1 / 1.1)}>
               Smaller
@@ -135,25 +159,35 @@ export function Details(props: Props) {
             </Button>
           </div>
           <p className="muted">
-            {width} × {height} pixels, at {x}, {y}
+            On a {props.screen.width} × {props.screen.height} screen. TF2 rounds these to steps of {step} pixels.
           </p>
         </section>
       )}
       {!choice.locked && choice.text && everything.length === 0 && (
         <section>
           <h2 className="hk-label">Letters</h2>
-          <div className="pair">
-            <Button kind="plate" onClick={() => letters(1 / 1.1)}>
-              Smaller
-            </Button>
-            <Button kind="plate" onClick={() => letters(1.1)}>
-              Bigger
-            </Button>
-          </div>
           <Button kind="plate" wide icon="text" align="left" onClick={() => props.onFont(choice)}>
             {choice.text.family}
           </Button>
-          <p className="muted">{choice.text.pixels} pixels tall</p>
+          <div className="stepper">
+            <Button kind="plate" onClick={() => letters(Math.max(1, choice.text!.pixels - 1))}>
+              &minus;
+            </Button>
+            <NumberBox label="Size" unit="px" min={1} max={1000} value={choice.text.pixels} onChange={letters} />
+            <Button kind="plate" onClick={() => letters(choice.text!.pixels + 1)}>
+              +
+            </Button>
+          </div>
+          <Segmented
+            wide
+            label="Line up"
+            items={ACROSS}
+            value={ACROSS[choice.text.across]}
+            onChange={(to) =>
+              void onChange({ do: 'set', id, key: 'textAlignment', value: lineUp(ACROSS.indexOf(to), choice.text!.down) })
+            }
+          />
+          <ColourRow key={`letters ${id}`} label="Colour" value={choice.text.colour} nearby={nearby} onChange={paint('letters')} />
         </section>
       )}
       {choice.picture && (choice.source || choice.settings.length > 0) && !choice.picture.name.startsWith('icon:') && (
@@ -162,6 +196,21 @@ export function Details(props: Props) {
           <Button kind="plate" wide icon="image" align="left" onClick={() => props.onPicture(choice)}>
             Use your own
           </Button>
+          {!choice.locked && !choice.picture.name.startsWith('model:') && (
+            <ColourRow
+              key={`picture ${id}`}
+              label="Tint"
+              value={choice.picture.tint ?? [255, 255, 255, 255]}
+              nearby={nearby}
+              onChange={paint('picture')}
+            />
+          )}
+        </section>
+      )}
+      {!choice.locked && (choice.fill || (choice.text && everything.length === 0)) && (
+        <section>
+          <h2 className="hk-label">Background</h2>
+          <ColourRow key={`background ${id}`} label="Colour" value={choice.fill} nearby={nearby} onChange={paint('background')} />
         </section>
       )}
       {!(group === choice && (choice.by_game || everything.length === 0)) && (
@@ -247,6 +296,16 @@ export function Details(props: Props) {
     </div>
   );
 }
+
+const ACROSS = ['Left', 'Centre', 'Right'];
+
+/** What the files call a side and a height. */
+const lineUp = (across: number, down: number) =>
+  [
+    ['north-west', 'north', 'north-east'],
+    ['west', 'center', 'east'],
+    ['south-west', 'south', 'south-east'],
+  ][down]![across]!;
 
 /** One raw value. Enter or leaving the box keeps it, and Escape doesn't. */
 function Value({ setting, onChange }: { setting: Setting; onChange: (value: string) => void }) {

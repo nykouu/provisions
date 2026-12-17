@@ -225,6 +225,7 @@ pub(crate) fn fonts_in_sizes(
                 name,
                 wanted: format!("{base}{MARK}{units}{family}"),
                 units: Some(units),
+                pixels: None,
                 family: None,
             }
         })
@@ -232,12 +233,54 @@ pub(crate) fn fonts_in_sizes(
     add_like(hud, &likes)
 }
 
+/// Screen heights that people play at. A font can have a size of its own for
+/// each, so these are the ones that come out exact.
+const HEIGHTS: [i32; 14] = [
+    600, 720, 768, 800, 864, 900, 960, 1024, 1050, 1080, 1200, 1440, 1600, 2160,
+];
+
+/// The name of a font like this one but exactly some pixels tall on a screen,
+/// adding it if it isn't there yet.
+pub(crate) fn font_in_pixels(
+    hud: &mut Hud,
+    name: &str,
+    pixels: i32,
+    screen_height: i32,
+) -> Result<String, EditError> {
+    let units = (f64::from(pixels) * 480.0 / f64::from(screen_height)).round() as i32;
+    let units = units.max(1);
+    if Scale::new(screen_height).to_pixels(units) == pixels {
+        // A whole number of units, which is right on every screen.
+        return Ok(fonts_in_sizes(hud, &[(name, units)])?.remove(0));
+    }
+    let (base, family) = split(name);
+    let like = Like {
+        name,
+        wanted: format!("{base}{MARK}{pixels}px{screen_height}{family}"),
+        units: Some(units),
+        pixels: Some((pixels, screen_height)),
+        family: None,
+    };
+    Ok(add_like(hud, &[like])?.remove(0))
+}
+
 /// Splits the name of a font that was added here into the name it started
 /// with and what's after its size.
 fn split(name: &str) -> (&str, &str) {
     match name.split_once(MARK) {
-        Some((base, rest)) => (base, rest.trim_start_matches(|c: char| c.is_ascii_digit())),
+        Some((base, rest)) => (base, &rest[size_length(rest)..]),
         None => (name, ""),
+    }
+}
+
+/// How much of some text is a size: `12`, or `37px1080` for an exact one.
+fn size_length(text: &str) -> usize {
+    let digits =
+        |text: &str| text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let units = digits(text);
+    match text[units..].strip_prefix("px") {
+        Some(rest) if digits(rest) > 0 => units + 2 + digits(rest),
+        _ => units,
     }
 }
 
@@ -246,7 +289,7 @@ fn split(name: &str) -> (&str, &str) {
 pub(crate) fn font_in_family(hud: &mut Hud, name: &str, family: &str) -> Result<String, EditError> {
     let (base, _) = split(name);
     let size = name[base.len()..].trim_start_matches(MARK);
-    let size: String = size.chars().take_while(char::is_ascii_digit).collect();
+    let size = &size[..size_length(size)];
     let plain: String = family
         .chars()
         .filter(char::is_ascii_alphanumeric)
@@ -331,6 +374,8 @@ struct Like<'a> {
     name: &'a str,
     wanted: String,
     units: Option<i32>,
+    /// How many pixels tall on a screen of some height, to be exact there.
+    pixels: Option<(i32, i32)>,
     family: Option<&'a str>,
 }
 
@@ -339,6 +384,7 @@ fn add_one(hud: &mut Hud, name: &str, wanted: String, family: &str) -> Result<St
         name,
         wanted,
         units: None,
+        pixels: None,
         family: Some(family),
     };
     Ok(add_like(hud, &[like])?.remove(0))
@@ -395,9 +441,29 @@ impl Like<'_> {
         if kept.is_empty() {
             kept.extend(ways().next());
         }
-        let numbered = kept.into_iter().enumerate();
+        // The game uses the first one that fits, so exact sizes go first.
+        let mut ways = Vec::new();
+        if let Some(((pixels, height), way)) = self.pixels.zip(kept.first()) {
+            let mut heights = HEIGHTS.to_vec();
+            if !heights.contains(&height) {
+                heights.insert(0, height);
+            }
+            for screen in heights {
+                let tall = f64::from(pixels) * f64::from(screen) / f64::from(height);
+                let mut values = self.values(way);
+                for (key, value) in &mut values {
+                    if key.eq_ignore_ascii_case("tall") {
+                        *value = (tall.round() as i32).max(1).to_string();
+                    }
+                }
+                values.push(("yres".to_owned(), format!("{screen} {screen}")));
+                ways.push(values);
+            }
+        }
+        ways.extend(kept.into_iter().map(|way| self.values(way)));
+        let numbered = ways.into_iter().enumerate();
         numbered
-            .map(|(i, way)| ((i + 1).to_string(), self.values(way)))
+            .map(|(i, way)| ((i + 1).to_string(), way))
             .collect()
     }
 
