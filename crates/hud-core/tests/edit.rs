@@ -1,0 +1,716 @@
+//! Edits a made-up HUD and checks both the result and the files.
+
+mod common;
+
+use std::fs;
+use std::path::Path;
+
+use common::Folder;
+use hud_core::edit::{Change, ChangeError};
+use hud_core::save::{self, Backups, SaveError};
+use hud_core::view::{describe, Element, Kind, Request, View};
+use hud_core::{Game, Hud, Moment, Owner, Picture};
+
+const FILES: &[(&str, &str)] = &[
+    ("tf/gameinfo.txt", ""),
+    (
+        "tf/scripts/hudlayout.res",
+        "r\n{\n\tHudPlayerStatus\n\t{\n\t\t\"wide\"\t\"f0\"\n\t\t\"tall\"\t\"480\"\n\t}\n\
+         \tHudWeaponAmmo\n\t{\n\t\t\"xpos\"\t\"r95\" // right\n\t\t\"ypos\"\t\"r55\"\n\
+         \t\t\"wide\"\t\"94\"\n\t\t\"tall\"\t\"45\"\n\t}\n}\n",
+    ),
+    (
+        "tf/resource/ui/hudammoweapons.res",
+        "r\n{\n\tAmmoInClip\n\t{\n\t\tControlName\tCExLabel\n\t\txpos\t4\n\t\typos\t0\n\
+         \t\twide\t55\n\t\ttall\t40\n\t\tfont\tBig\n\t\tlabelText\t%Ammo%\n\t}\n}\n",
+    ),
+    (
+        "tf/resource/clientscheme.res",
+        "Scheme\n{\n\tFonts\n\t{\n\t\tBig\n\t\t{\n\t\t\t1\n\t\t\t{\n\t\t\t\tname\tX\n\
+         \t\t\t\ttall\t20\n\t\t\t\tweight\t500\n\t\t\t}\n\t\t}\n\t\tSmall\n\t\t{\n\t\t\t1\n\
+         \t\t\t{\n\t\t\t\tname\tX\n\t\t\t\ttall\t14\n\t\t\t\tyres\t\"1 99999\"\n\t\t\t}\n\t\t}\n\t}\n}\n",
+    ),
+    ("tf/custom/Mine/info.vdf", "hud { ui_version 3 }"),
+    (
+        "tf/custom/Mine/Resource/UI/HudPlayerHealth.res",
+        "#base \"shared.res\"\nr\n{\n\tHudPlayerHealth\n\t{\n\t\txpos\t10\n\t\typos\tr100\n\
+         \t\twide\t200\n\t\ttall\t90\n\t}\n\tPlayerStatusHealthValue\n\t{\n\
+         \t\tControlName\tCExLabel\n\t\txpos\t20\n\t\txpos_minmode\t60\n\t}\n}\n",
+    ),
+    (
+        "tf/custom/Mine/Resource/UI/shared.res",
+        "r\n{\n\tPlayerStatusHealthValue\n\t{\n\t\typos\t30\n\t\twide\t50\n\t\ttall\t18\n\
+         \t\tfont\tBig\n\t}\n\tOnlyShared\n\t{\n\t\tControlName\tPanel\n\t\txpos\t5\n\
+         \t\typos\t5\n\t\twide\t10\n\t\ttall\t10\n\t}\n\tPinned\n\t{\n\t\tControlName\tPanel\n\
+         \t\txpos\t5\n\t\twide\t10\n\t\ttall\t10\n\t\tpin_to_sibling\tOnlyShared\n\
+         \t\tpin_corner_to_sibling\tPIN_BOTTOMRIGHT\n\t}\n}\n",
+    ),
+];
+
+const HEALTH: &str = "resource/ui/hudplayerhealth.res";
+const SHARED: &str = "resource/ui/shared.res";
+const LAYOUT: &str = "scripts/hudlayout.res";
+
+fn request(compact: bool) -> Request {
+    Request {
+        kind: Kind::MainHud,
+        width: 640,
+        height: 480,
+        compact,
+        moment: Moment::default(),
+        brief: false,
+    }
+}
+
+fn look(hud: &Hud, compact: bool) -> View {
+    describe(hud, request(compact)).unwrap()
+}
+
+fn find<'a>(view: &'a View, raw: &str) -> &'a Element {
+    view.elements.iter().find(|e| e.raw == raw).unwrap()
+}
+
+fn area(hud: &Hud, raw: &str) -> [i32; 4] {
+    find(&look(hud, false), raw).area
+}
+
+fn mine(folder: &Folder) -> Hud {
+    let game = Game::open(&folder.0).unwrap();
+    Hud::open(game, &folder.0.join("tf/custom/Mine")).unwrap()
+}
+
+/// Moves something by its name in the files.
+fn shift(hud: &mut Hud, raw: &str, right: i32, down: i32, compact: bool) {
+    let view = look(hud, compact);
+    let element = find(&view, raw);
+    let from = element.area.map(f64::from);
+    let to = [
+        from[0] + f64::from(right),
+        from[1] + f64::from(down),
+        from[2],
+        from[3],
+    ];
+    let change = Change::Place {
+        id: element.id.clone(),
+        from,
+        to,
+        letters: false,
+    };
+    hud.change(request(compact), &change, "").unwrap();
+}
+
+fn scale(hud: &mut Hud, raw: &str, factor: f64) {
+    let view = look(hud, false);
+    let element = find(&view, raw);
+    let from = element.area.map(f64::from);
+    let to = [from[0], from[1], from[2] * factor, from[3] * factor];
+    let change = Change::Place {
+        id: element.id.clone(),
+        from,
+        to,
+        letters: true,
+    };
+    hud.change(request(false), &change, "").unwrap();
+}
+
+fn backups(folder: &Folder) -> Backups {
+    Backups::new(folder.0.join("backups"))
+}
+
+#[test]
+fn moving_changes_one_value_and_nothing_else() {
+    let folder = Folder::new("move", FILES);
+    let mut hud = mine(&folder);
+    let before = hud.text(HEALTH).unwrap();
+    shift(&mut hud, "HudPlayerHealth", 7, 0, false);
+    assert_eq!(area(&hud, "HudPlayerHealth"), [17, 380, 200, 90]);
+    // What's inside comes along.
+    assert_eq!(area(&hud, "PlayerStatusHealthValue")[0], 37);
+    assert_eq!(
+        hud.text(HEALTH).unwrap(),
+        before.replacen("xpos\t10", "xpos\t17", 1)
+    );
+}
+
+#[test]
+fn a_file_from_the_game_is_copied_first() {
+    let folder = Folder::new("copy", FILES);
+    let mut hud = mine(&folder);
+    assert_eq!(hud.owner(LAYOUT), Some(Owner::Game));
+    shift(&mut hud, "HudWeaponAmmo", -10, 5, false);
+    assert_eq!(area(&hud, "HudWeaponAmmo"), [535, 430, 94, 45]);
+    assert_eq!(hud.owner(LAYOUT), Some(Owner::Hud));
+    let text = hud.text(LAYOUT).unwrap();
+    // Still measured from the bottom right, with its comment.
+    assert!(text.contains("\"r105\" // right") && text.contains("\"r50\""));
+    // The game's own copy is never written to.
+    hud.save(&backups(&folder), "now", false).unwrap();
+    let game = fs::read_to_string(folder.0.join("tf/scripts/hudlayout.res")).unwrap();
+    assert!(game.contains("r95"));
+}
+
+#[test]
+fn shared_files_are_left_alone() {
+    let folder = Folder::new("shared", FILES);
+    let mut hud = mine(&folder);
+    let shared = hud.text(SHARED).unwrap();
+    // One has a block here already, and the other doesn't.
+    shift(&mut hud, "PlayerStatusHealthValue", 0, 4, false);
+    shift(&mut hud, "OnlyShared", 3, 0, false);
+    assert_eq!(hud.text(SHARED).unwrap(), shared);
+    assert_eq!(area(&hud, "PlayerStatusHealthValue"), [30, 414, 50, 18]);
+    assert_eq!(area(&hud, "OnlyShared"), [18, 385, 10, 10]);
+    let view = look(&hud, false);
+    let settings = &find(&view, "PlayerStatusHealthValue").settings;
+    let ypos = settings.iter().find(|s| s.key == "ypos").unwrap();
+    assert_eq!(ypos.source.file, HEALTH);
+}
+
+#[test]
+fn files_that_only_point_to_others_can_be_changed() {
+    let folder = Folder::new("pointer", FILES);
+    let ui = folder.0.join("tf/custom/Mine/Resource/UI");
+    let real = fs::read_to_string(ui.join("HudPlayerHealth.res")).unwrap();
+    fs::write(ui.join("real.res"), &real).unwrap();
+    fs::write(ui.join("HudPlayerHealth.res"), "#base \"real.res\"\n").unwrap();
+    let mut hud = mine(&folder);
+    shift(&mut hud, "HudPlayerHealth", 7, 0, false);
+    shift(&mut hud, "PlayerStatusHealthValue", 0, 4, false);
+    scale(&mut hud, "HudPlayerHealth", 1.5);
+    assert_eq!(area(&hud, "HudPlayerHealth"), [17, 380, 300, 135]);
+    assert_eq!(hud.text("resource/ui/real.res").unwrap(), real);
+    assert!(hud
+        .text(HEALTH)
+        .unwrap()
+        .starts_with("#base \"real.res\"\n"));
+}
+
+#[test]
+fn compact_mode_has_its_own_values() {
+    let folder = Folder::new("compact", FILES);
+    let mut hud = mine(&folder);
+    let at = |hud: &Hud, compact| find(&look(hud, compact), "PlayerStatusHealthValue").area;
+    let (normal, compact) = (at(&hud, false), at(&hud, true));
+    // `xpos` has a compact value already, and `ypos` doesn't.
+    shift(&mut hud, "PlayerStatusHealthValue", 5, 6, true);
+    assert_eq!(at(&hud, false), normal);
+    assert_eq!(at(&hud, true), [compact[0] + 5, compact[1] + 6, 50, 18]);
+    shift(&mut hud, "PlayerStatusHealthValue", -2, 0, false);
+    assert_eq!(at(&hud, false)[0], normal[0] - 2);
+    assert_eq!(at(&hud, true)[0], compact[0] + 5);
+}
+
+#[test]
+fn pinned_things_move_the_right_way() {
+    let folder = Folder::new("pinned", FILES);
+    let mut hud = mine(&folder);
+    let start = area(&hud, "Pinned");
+    shift(&mut hud, "Pinned", 9, 0, false);
+    assert_eq!(area(&hud, "Pinned")[0], start[0] + 9);
+    // It also follows what it's pinned to.
+    shift(&mut hud, "OnlyShared", 20, 0, false);
+    assert_eq!(area(&hud, "Pinned")[0], start[0] + 29);
+    // Its far corner is the one that's held, but resizing keeps the near one.
+    let start = area(&hud, "Pinned");
+    scale(&mut hud, "Pinned", 3.0);
+    assert_eq!(area(&hud, "Pinned"), [start[0], start[1], 30, 30]);
+    let view = look(&hud, false);
+    let follows = find(&view, "Pinned").follows.as_ref();
+    assert_eq!(follows, Some(&find(&view, "OnlyShared").id));
+}
+
+#[test]
+fn growing_a_group_grows_what_is_in_it() {
+    let folder = Folder::new("grow", FILES);
+    let mut hud = mine(&folder);
+    scale(&mut hud, "HudPlayerHealth", 1.5);
+    assert_eq!(area(&hud, "HudPlayerHealth"), [10, 380, 300, 135]);
+    assert_eq!(area(&hud, "PlayerStatusHealthValue"), [40, 425, 75, 27]);
+    let text = |hud: &Hud| {
+        let view = look(hud, false);
+        let settings = &find(&view, "PlayerStatusHealthValue").settings;
+        let font = settings.iter().find(|s| s.key == "font").unwrap();
+        font.value.clone()
+    };
+    assert_eq!(text(&hud), "Big_Provisions30");
+    let scheme = hud.text("resource/clientscheme.res").unwrap();
+    // The original font is still there for everything else that uses it.
+    assert!(scheme.contains("tall\t20") && scheme.contains("\"Big_Provisions30\""));
+    // Growing again replaces the size instead of piling names up.
+    scale(&mut hud, "HudPlayerHealth", 2.0);
+    assert_eq!(text(&hud), "Big_Provisions60");
+    let scheme = hud.text("resource/clientscheme.res").unwrap();
+    assert!(!scheme.contains("Provisions30"));
+    // Going back brings it back, for as long as it's used.
+    hud.undo();
+    let scheme = hud.text("resource/clientscheme.res").unwrap();
+    assert!(scheme.contains("Provisions30") && !scheme.contains("Provisions60"));
+}
+
+#[test]
+fn letters_change_by_themselves() {
+    let folder = Folder::new("letters", FILES);
+    let mut hud = mine(&folder);
+    let id = find(&look(&hud, false), "AmmoInClip").id.clone();
+    let before = area(&hud, "AmmoInClip");
+    let change = Change::Letters {
+        id: id.clone(),
+        pixels: 44.0,
+    };
+    hud.change(request(false), &change, "").unwrap();
+    let view = look(&hud, false);
+    let clip = find(&view, "AmmoInClip");
+    assert_eq!(clip.text.as_ref().unwrap().pixels, 44);
+    assert_eq!(clip.area, before);
+    // A font that's only for certain screens becomes one for every screen.
+    let set = Change::Set {
+        id: id.clone(),
+        key: "font".to_owned(),
+        value: "Small".to_owned(),
+    };
+    hud.change(request(false), &set, "").unwrap();
+    let change = Change::Letters { id, pixels: 28.0 };
+    hud.change(request(false), &change, "").unwrap();
+    let view = look(&hud, false);
+    assert_eq!(find(&view, "AmmoInClip").text.as_ref().unwrap().pixels, 28);
+}
+
+#[test]
+fn anchoring_does_not_move_anything() {
+    let folder = Folder::new("anchor", FILES);
+    let mut hud = mine(&folder);
+    let before = area(&hud, "HudWeaponAmmo");
+    let id = find(&look(&hud, false), "HudWeaponAmmo").id.clone();
+    let change = Change::Anchor {
+        id,
+        across: 1,
+        down: 0,
+    };
+    hud.change(request(false), &change, "").unwrap();
+    assert_eq!(area(&hud, "HudWeaponAmmo"), before);
+    let text = hud.text(LAYOUT).unwrap();
+    assert!(text.contains("\"c225\"") && text.contains("\"425\""));
+}
+
+#[test]
+fn a_sheet_over_the_screen_anchors_what_is_on_it() {
+    let folder = Folder::new("sheet", FILES);
+    let mut hud = mine(&folder);
+    let id = find(&look(&hud, false), "HudPlayerHealth").id.clone();
+    let set = |hud: &mut Hud, key: &str, value: &str| {
+        let change = Change::Set {
+            id: id.clone(),
+            key: key.to_owned(),
+            value: value.to_owned(),
+        };
+        hud.change(request(false), &change, "").unwrap();
+    };
+    for (key, value) in [
+        ("xpos", "0"),
+        ("ypos", "0"),
+        ("wide", "f0"),
+        ("tall", "480"),
+    ] {
+        set(&mut hud, key, value);
+    }
+    let before = area(&hud, "PlayerStatusHealthValue");
+    let change = Change::Anchor {
+        id: id.clone(),
+        across: 0,
+        down: 2,
+    };
+    hud.change(request(false), &change, "").unwrap();
+    assert_eq!(area(&hud, "PlayerStatusHealthValue"), before);
+    let text = hud.text(HEALTH).unwrap();
+    assert!(text.contains("\"r450\"") && text.contains("xpos\t0"));
+}
+
+#[test]
+fn undo_redo_and_reset_are_exact() {
+    let folder = Folder::new("undo", FILES);
+    let mut hud = mine(&folder);
+    let files = [HEALTH, SHARED, LAYOUT, "resource/clientscheme.res"];
+    let all = |hud: &Hud| files.map(|file| hud.text(file).unwrap());
+    let start = all(&hud);
+    let places = look(&hud, false)
+        .elements
+        .iter()
+        .map(|e| e.area)
+        .collect::<Vec<_>>();
+    shift(&mut hud, "HudPlayerHealth", 33, -20, false);
+    scale(&mut hud, "HudPlayerHealth", 1.3);
+    shift(&mut hud, "HudWeaponAmmo", 5, 5, false);
+    let end = all(&hud);
+    for _ in 0..3 {
+        hud.undo();
+    }
+    assert_eq!(all(&hud), start);
+    assert_eq!(hud.owner(LAYOUT), Some(Owner::Game));
+    let status = hud.status();
+    assert!(!status.unsaved && !status.can_undo && status.can_redo);
+    for _ in 0..3 {
+        hud.redo();
+    }
+    assert_eq!(all(&hud), end);
+    for raw in ["HudPlayerHealth", "HudWeaponAmmo"] {
+        let id = find(&look(&hud, false), raw).id.clone();
+        hud.change(request(false), &Change::Reset { id }, "")
+            .unwrap();
+    }
+    let now = look(&hud, false)
+        .elements
+        .iter()
+        .map(|e| e.area)
+        .collect::<Vec<_>>();
+    assert_eq!(now, places);
+}
+
+#[test]
+fn refused_changes_change_nothing() {
+    let folder = Folder::new("refused", FILES);
+    let mut hud = mine(&folder);
+    let id = find(&look(&hud, false), "HudWeaponAmmo").id.clone();
+    let quote = Change::Set {
+        id,
+        key: "xpos".to_owned(),
+        value: "1\" }".to_owned(),
+    };
+    let result = hud.change(request(false), &quote, "");
+    assert!(matches!(result, Err(ChangeError::File(..))));
+    let gone = Change::Reset {
+        id: "nothing".to_owned(),
+    };
+    assert!(matches!(
+        hud.change(request(false), &gone, ""),
+        Err(ChangeError::Gone)
+    ));
+    assert!(!hud.status().unsaved && !hud.status().can_undo);
+}
+
+#[test]
+fn the_first_save_makes_a_backup() {
+    let folder = Folder::new("save", FILES);
+    let mut hud = mine(&folder);
+    let on_disk = folder
+        .0
+        .join("tf/custom/Mine/Resource/UI/HudPlayerHealth.res");
+    let original = fs::read(&on_disk).unwrap();
+    shift(&mut hud, "HudPlayerHealth", 7, 0, false);
+    shift(&mut hud, "HudWeaponAmmo", 7, 0, false);
+    assert_eq!(fs::read(&on_disk).unwrap(), original);
+
+    let saved = hud
+        .save(&backups(&folder), "2026-12-17 03.30", false)
+        .unwrap();
+    assert_eq!(saved.files, [HEALTH, LAYOUT]);
+    let backup = saved.backup.unwrap();
+    assert_eq!(backup, folder.0.join("backups/Mine/2026-12-17 03.30"));
+    let kept = fs::read(backup.join("Resource/UI/HudPlayerHealth.res")).unwrap();
+    assert_eq!(kept, original);
+    assert!(fs::read_to_string(&on_disk).unwrap().contains("xpos\t17"));
+    assert!(!hud.status().unsaved);
+
+    // A fresh look at the folder agrees, and nothing is left lying around.
+    let again = mine(&folder);
+    assert_eq!(
+        area(&again, "HudPlayerHealth"),
+        area(&hud, "HudPlayerHealth")
+    );
+    let names = fs::read_dir(on_disk.parent().unwrap()).unwrap();
+    assert_eq!(names.count(), 2);
+
+    // Undoing past a save and saving again takes the added file away.
+    hud.undo();
+    let saved = hud.save(&backups(&folder), "later", false).unwrap();
+    assert!(saved.backup.is_none());
+    assert!(!folder
+        .0
+        .join("tf/custom/Mine/scripts/hudlayout.res")
+        .exists());
+}
+
+#[test]
+fn changes_by_another_program_are_noticed() {
+    let folder = Folder::new("outside-edit", FILES);
+    let mut hud = mine(&folder);
+    let file = folder
+        .0
+        .join("tf/custom/Mine/Resource/UI/HudPlayerHealth.res");
+    shift(&mut hud, "HudPlayerHealth", 7, 0, false);
+    fs::write(&file, "r { }").unwrap();
+    let result = hud.save(&backups(&folder), "now", false);
+    assert!(matches!(result, Err(SaveError::ChangedOutside(files)) if files == [HEALTH]));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "r { }");
+    let saved = hud.save(&backups(&folder), "now", true).unwrap();
+    let kept = saved
+        .backup
+        .unwrap()
+        .join("Resource/UI/HudPlayerHealth.res");
+    assert_eq!(fs::read_to_string(kept).unwrap(), "r { }");
+    assert!(fs::read_to_string(&file).unwrap().contains("xpos\t17"));
+}
+
+#[test]
+fn a_new_hud_gets_a_name_and_a_folder() {
+    let folder = Folder::new("create", FILES);
+    let mut hud = Hud::default_for(Game::open(&folder.0).unwrap());
+    shift(&mut hud, "HudWeaponAmmo", 7, 0, false);
+    let save = |hud: &mut Hud| hud.save(&backups(&folder), "now", false);
+    assert!(matches!(save(&mut hud), Err(SaveError::NeedsName)));
+    for bad in ["", "  ", "../up", "a/b", "mine", "MINE"] {
+        assert!(
+            matches!(hud.create(bad), Err(SaveError::BadName(_))),
+            "{bad}"
+        );
+    }
+    hud.create("My First HUD").unwrap();
+    save(&mut hud).unwrap();
+    let home = folder.0.join("tf/custom/my first hud");
+    assert!(home.join("scripts/hudlayout.res").is_file());
+    let info = fs::read_to_string(home.join("info.vdf")).unwrap();
+    assert!(info.contains("\"ui_version\"\t\"3\""));
+    assert!(hud.is_installed());
+    let again = Hud::open(Game::open(&folder.0).unwrap(), &home).unwrap();
+    assert_eq!(area(&again, "HudWeaponAmmo"), area(&hud, "HudWeaponAmmo"));
+}
+
+#[test]
+fn only_one_hud_at_a_time() {
+    let folder = Folder::new("rivals", FILES);
+    let game = Game::open(&folder.0).unwrap();
+    let mine = folder.0.join("tf/custom/Mine");
+    let other = folder.0.join("tf/custom/Other");
+    fs::create_dir_all(other.join("resource/ui")).unwrap();
+    assert_eq!(save::rivals(&game, &mine), std::slice::from_ref(&other));
+    let off = save::turn_off(&game, &other).unwrap();
+    assert!(!other.exists() && save::rivals(&game, &mine).is_empty());
+    assert_eq!(save::turned_off(game.folder()), std::slice::from_ref(&off));
+    // Using it again moves it back, and it can still be saved.
+    fs::write(off.join("resource/ui/hudplayerhealth.res"), FILES[5].1).unwrap();
+    let mut back = Hud::open(Game::open(&folder.0).unwrap(), &off).unwrap();
+    assert_eq!(back.install(&backups(&folder), "now").unwrap(), other);
+    assert!(back.is_installed() && !off.exists());
+    shift(&mut back, "HudPlayerHealth", 7, 0, false);
+    back.save(&backups(&folder), "now", false).unwrap();
+    let text = fs::read_to_string(other.join("resource/ui/hudplayerhealth.res")).unwrap();
+    assert!(text.contains("xpos\t17"));
+    // Only folders in the right place can be moved.
+    assert!(save::turn_off(&game, &folder.0).is_err());
+    assert!(save::turn_off(&game, Path::new("/")).is_err());
+}
+
+#[test]
+fn a_hud_from_elsewhere_is_copied_in() {
+    let folder = Folder::new("install", FILES);
+    let elsewhere = folder.0.join("downloads/Mine");
+    fs::create_dir_all(elsewhere.join("Resource/UI")).unwrap();
+    fs::write(elsewhere.join("Resource/UI/A.res"), "new").unwrap();
+    let mut hud = Hud::open(Game::open(&folder.0).unwrap(), &elsewhere).unwrap();
+    assert!(!hud.is_installed());
+    let first = hud.install(&backups(&folder), "now").unwrap();
+    assert_eq!(first, folder.0.join("tf/custom/mine"));
+    assert!(first.join("resource/ui/a.res").is_file());
+    // A second time, the one that was there is kept.
+    fs::write(first.join("extra.txt"), "x").unwrap();
+    hud.install(&backups(&folder), "now").unwrap();
+    assert!(!first.join("extra.txt").exists());
+    assert!(folder.0.join("backups/mine/now/extra.txt").is_file());
+}
+
+fn red() -> Picture {
+    Picture {
+        width: 10,
+        height: 10,
+        pixels: vec![[255, 0, 0, 255]; 100],
+    }
+}
+
+fn id_of(hud: &Hud, raw: &str) -> String {
+    find(&look(hud, false), raw).id.clone()
+}
+
+fn do_it(hud: &mut Hud, change: Change) {
+    hud.change(request(false), &change, "").unwrap();
+}
+
+#[test]
+fn pictures_can_be_added_and_taken_out() {
+    let folder = Folder::new("picture", FILES);
+    let mut hud = mine(&folder);
+    let before = hud.text(HEALTH).unwrap();
+    let id = id_of(&hud, "PlayerStatusHealthValue");
+    do_it(
+        &mut hud,
+        Change::Add {
+            id,
+            area: [40.0, 400.0, 60.0, 30.0],
+            words: String::new(),
+            name: "My Logo.png".into(),
+            picture: Some(red()),
+        },
+    );
+    let view = look(&hud, false);
+    let added = find(&view, "MyPicture1");
+    assert_eq!(added.area, [40, 400, 60, 30]);
+    assert!(added.added && added.shown);
+    let name = added.picture.as_ref().unwrap().name.clone();
+    assert_eq!(name, "replay/thumbnails/my_logo");
+    let picture = hud.picture(&name).unwrap();
+    assert_eq!((picture.width, picture.height), (32, 16));
+    assert_eq!(picture.pixels[0], [0; 4]);
+    assert_eq!(picture.pixels[8 * 32 + 16], [255, 0, 0, 255]);
+
+    let other = id_of(&hud, "AmmoInClip");
+    let refused = hud.change(request(false), &Change::Remove { id: other }, "");
+    assert!(matches!(refused, Err(ChangeError::NotAdded)));
+    do_it(
+        &mut hud,
+        Change::Remove {
+            id: added.id.clone(),
+        },
+    );
+    assert_eq!(hud.text(HEALTH).unwrap(), before);
+    // One step each.
+    hud.undo();
+    hud.undo();
+    assert!(hud.picture(&name).is_none());
+    assert!(!hud.status().unsaved);
+}
+
+#[test]
+fn words_can_be_added() {
+    let folder = Folder::new("words", FILES);
+    let mut hud = mine(&folder);
+    let id = id_of(&hud, "HudPlayerHealth");
+    let change = Change::Add {
+        id,
+        area: [40.0, 400.0, 60.0, 30.0],
+        words: "Hello".into(),
+        name: String::new(),
+        picture: None,
+    };
+    do_it(&mut hud, change);
+    let view = look(&hud, false);
+    let added = find(&view, "MyWords1");
+    assert!(hud.text(HEALTH).unwrap().contains("\"Hello\""));
+    assert_eq!(added.area, [40, 400, 60, 30]);
+}
+
+#[test]
+fn files_can_be_typed_in() {
+    let folder = Folder::new("typed", FILES);
+    let mut hud = mine(&folder);
+    let type_in = |hud: &mut Hud, path: &str, text: String| {
+        let path = path.to_owned();
+        hud.change(request(false), &Change::File { path, text }, "")
+    };
+    let text = hud.text(HEALTH).unwrap();
+    type_in(&mut hud, HEALTH, format!("{text}\n// hi")).unwrap();
+    assert!(hud.text(HEALTH).unwrap().ends_with("// hi"));
+    hud.undo();
+    assert_eq!(hud.text(HEALTH).unwrap(), text);
+    for path in [
+        "../x.res",
+        "resource/../../x.res",
+        "cfg/autoexec.cfg",
+        "resource/a.dll",
+    ] {
+        let refused = type_in(&mut hud, path, String::new());
+        assert!(
+            matches!(refused, Err(ChangeError::NotAHudFile(_))),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn typefaces_change_here_or_everywhere() {
+    let folder = Folder::new("typeface", FILES);
+    let mut hud = mine(&folder);
+    let family = |hud: &Hud, raw: &str| {
+        let view = look(hud, false);
+        let text = find(&view, raw).text.as_ref().unwrap();
+        (text.family.clone(), text.pixels)
+    };
+    let change = |hud: &mut Hud, everywhere| {
+        let change = Change::Font {
+            id: id_of(hud, "AmmoInClip"),
+            family: "Verdana".into(),
+            everywhere,
+            file: None,
+        };
+        do_it(hud, change);
+    };
+    // Give both the same font to begin with.
+    let set = Change::Set {
+        id: id_of(&hud, "PlayerStatusHealthValue"),
+        key: "labelText".into(),
+        value: "%Health%".into(),
+    };
+    do_it(&mut hud, set);
+    let before = family(&hud, "AmmoInClip");
+    assert_eq!(before, ("X".into(), 20));
+    change(&mut hud, false);
+    assert_eq!(family(&hud, "AmmoInClip"), ("Verdana".into(), 20));
+    assert_eq!(family(&hud, "PlayerStatusHealthValue"), before);
+    // A new size keeps the typeface.
+    let bigger = Change::Letters {
+        id: id_of(&hud, "AmmoInClip"),
+        pixels: 30.0,
+    };
+    do_it(&mut hud, bigger);
+    assert_eq!(family(&hud, "AmmoInClip"), ("Verdana".into(), 30));
+    let scheme = hud.text("resource/clientscheme.res").unwrap();
+    assert_eq!(scheme.matches("_Provisions").count(), 1, "{scheme}");
+    hud.undo();
+    hud.undo();
+    change(&mut hud, true);
+    assert_eq!(family(&hud, "AmmoInClip"), ("Verdana".into(), 20));
+    assert_eq!(family(&hud, "PlayerStatusHealthValue").0, "Verdana");
+    let scheme = hud.text("resource/clientscheme.res").unwrap();
+    assert!(!scheme.contains("_Provisions"), "{scheme}");
+    hud.undo();
+    assert_eq!(family(&hud, "AmmoInClip"), before);
+}
+
+#[test]
+fn panels_that_share_a_file_change_together() {
+    let mut files = FILES.to_vec();
+    files.push((
+        "tf/scripts/hudlayout.res",
+        "r { HudObjectiveStatus { wide f0 tall 480 } }",
+    ));
+    files.push((
+        "tf/resource/ui/objectivestatusmultipleescort.res",
+        "r { ObjectiveStatusMultipleEscort { xpos 0 ypos 0 wide 640 tall 480 }
+            BlueEscortPanel { ControlName CTFHudEscort xpos 10 ypos 10 wide 200 tall 100 }
+            RedEscortPanel { ControlName CTFHudEscort xpos 10 ypos 200 wide 200 tall 100 } }",
+    ));
+    files.push((
+        "tf/resource/ui/objectivestatusescort.res",
+        "r { Bar { ControlName ImagePanel xpos 20 ypos 20 wide 100 tall 10 tall 10 } }",
+    ));
+    let folder = Folder::new("together", &files);
+    let mut hud = mine(&folder);
+    let bars = |hud: &Hud| -> Vec<[i32; 4]> {
+        let view = look(hud, true);
+        let bars = view.elements.iter().filter(|e| e.raw == "Bar");
+        bars.map(|e| e.area).collect()
+    };
+    assert_eq!(bars(&hud).len(), 3);
+    let id = id_of(&hud, "ObjectiveStatusMultipleEscort");
+    let change = Change::Place {
+        id,
+        from: [0.0, 0.0, 200.0, 200.0],
+        to: [0.0, 0.0, 400.0, 400.0],
+        letters: true,
+    };
+    // New values are added for compact mode, which moves everything after them.
+    hud.change(request(true), &change, "").unwrap();
+    let file = hud.text("resource/ui/objectivestatusescort.res").unwrap();
+    assert_eq!(file.matches("wide_minmode").count(), 1, "{file}");
+    assert!(bars(&hud).iter().all(|bar| bar[2..] == [200, 20]), "{file}");
+    let view = look(&hud, true);
+    let cart = view.elements.iter().find(|e| e.raw == "Bar").unwrap();
+    assert_eq!(cart.shared.len(), 1);
+}

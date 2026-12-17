@@ -1,0 +1,13 @@
+[package]
+name = "hud-layout"
+description = "Works out where everything in a TF2 HUD sits on screen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+hud-kv = { path = "../hud-kv" }
+
+[lints]
+workspace = true

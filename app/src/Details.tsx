@@ -1,0 +1,255 @@
+// What's known about the chosen thing: plain words on top, raw values below.
+import { useState } from 'react';
+import type { Change, Element, Setting, Source } from './api';
+import { Advanced, AnchorPad, Button, Notice } from './kit/kit';
+import { grow, sides, type Scene } from './scene';
+
+interface Props {
+  scene: Scene;
+  choice: Element | undefined;
+  onSelect: (id: string) => void;
+  onOpenFile: (source: Source) => void;
+  /** Changes with the same label are undone together. */
+  onChange: (change: Change, label?: string) => void;
+  onPicture: (e: Element) => void;
+  onAddPicture: (e: Element) => void;
+  onAddWords: (e: Element) => void;
+  onFont: (e: Element) => void;
+  /** Whether it's someone's own HUD, not the default one. */
+  custom: boolean;
+  advanced: boolean;
+  onAdvanced: (open: boolean) => void;
+}
+
+const names = (list: string[]) => new Intl.ListFormat('en', { type: 'conjunction' }).format(list);
+const fileName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+
+export function Details(props: Props) {
+  const { scene, choice, onSelect, onOpenFile, onChange, custom, advanced, onAdvanced } = props;
+  if (!choice) {
+    return <p className="empty">Click anything on the screen to change it. Drag to move it.</p>;
+  }
+  const { id, source } = choice;
+  const group = scene.groupOf(choice);
+  const everything = scene.parts(id);
+  const parts = everything.filter((p) => scene.isOn(p));
+  const extent = scene.extent(choice);
+  const [x, y, width, height] = extent.map(Math.round);
+  const leader = choice.follows ? scene.byId.get(choice.follows) : undefined;
+  const anchor = scene.anchor(choice);
+  const resize = (factor: number) =>
+    onChange(
+      { do: 'place', id, from: extent, to: grow(extent, factor, anchor), letters: everything.length > 0 },
+      `size ${id}`,
+    );
+  const letters = (factor: number) =>
+    choice.text && onChange({ do: 'letters', id, pixels: choice.text.pixels * factor }, `letters ${id}`);
+  return (
+    <div className="details">
+      <div>
+        {group !== choice && (
+          <Button kind="link" onClick={() => onSelect(group.id)}>
+            {group.name}
+          </Button>
+        )}
+        <div className="title">
+          <h1 className="hk-caps">{choice.name}</h1>
+          {choice.added ? (
+            <Button kind="link" onClick={() => onChange({ do: 'remove', id })}>
+              Take out
+            </Button>
+          ) : (
+            !choice.locked && (
+              <Button kind="link" onClick={() => onChange({ do: 'reset', id })}>
+                Reset
+              </Button>
+            )
+          )}
+        </div>
+        {choice.note && <p className="muted">{choice.note}</p>}
+      </div>
+
+      {choice.locked && (
+        <Notice kind="lock" title="TF2 decides where this goes">
+          HUDs can&rsquo;t move it.
+        </Notice>
+      )}
+      {scene.isTrimmedAway(choice) && (
+        <Notice kind="warn" title="This won’t show in TF2">
+          It&rsquo;s outside {group.name}, and TF2 hides what sticks out. Move it back in to see it.
+        </Notice>
+      )}
+      {choice.by_game && !choice.locked && (
+        <Notice kind="lock" title="TF2 fills this in">
+          You choose where it goes. The game draws what&rsquo;s inside.
+        </Notice>
+      )}
+
+      {!choice.locked && choice.parent === null && !choice.follows && (
+        <AnchorPad
+          value={anchor}
+          onChange={(to) => {
+            const [across, down] = sides(to);
+            onChange({ do: 'anchor', id, across, down });
+          }}
+        />
+      )}
+      {choice.shared.length > 0 && (
+        <p className="muted">TF2 uses the same file for {names(choice.shared)}, so they change together.</p>
+      )}
+      {leader && (
+        <p>
+          Follows{' '}
+          <Button kind="link" onClick={() => onSelect(leader.id)}>
+            {leader.name}
+          </Button>
+        </p>
+      )}
+
+      {!choice.locked && (
+        <section>
+          <h2 className="hk-label">Size</h2>
+          <div className="pair">
+            <Button kind="plate" onClick={() => resize(1 / 1.1)}>
+              Smaller
+            </Button>
+            <Button kind="plate" onClick={() => resize(1.1)}>
+              Bigger
+            </Button>
+          </div>
+          <p className="muted">
+            {width} × {height} pixels, at {x}, {y}
+          </p>
+        </section>
+      )}
+      {!choice.locked && choice.text && everything.length === 0 && (
+        <section>
+          <h2 className="hk-label">Letters</h2>
+          <div className="pair">
+            <Button kind="plate" onClick={() => letters(1 / 1.1)}>
+              Smaller
+            </Button>
+            <Button kind="plate" onClick={() => letters(1.1)}>
+              Bigger
+            </Button>
+          </div>
+          <Button kind="plate" wide icon="text" align="left" onClick={() => props.onFont(choice)}>
+            {choice.text.family}
+          </Button>
+          <p className="muted">{choice.text.pixels} pixels tall</p>
+        </section>
+      )}
+      {choice.picture && (choice.source || choice.settings.length > 0) && !choice.picture.name.startsWith('icon:') && (
+        <section>
+          <h2 className="hk-label">Picture</h2>
+          <Button kind="plate" wide icon="image" align="left" onClick={() => props.onPicture(choice)}>
+            Use your own
+          </Button>
+        </section>
+      )}
+      {!(choice.by_game && group === choice) && (
+        <section>
+          <h2 className="hk-label">Add to {group === choice && choice.parent === null ? choice.name : group.name}</h2>
+          <div className="pair">
+            <Button kind="plate" icon="image" onClick={() => props.onAddPicture(choice)}>
+              Picture
+            </Button>
+            <Button kind="plate" icon="text" onClick={() => props.onAddWords(choice)}>
+              Words
+            </Button>
+          </div>
+        </section>
+      )}
+
+      {source && (
+        <section>
+          <h2 className="hk-label">Comes from</h2>
+          <p className="file">
+            {fileName(source.file)}
+            <span className="muted">, line {source.line}</span>
+          </p>
+          <p className="muted">
+            {source.owner === 'hud'
+              ? 'This HUD has its own copy of the file.'
+              : custom
+                ? 'TF2’s own file. This HUD doesn’t change it.'
+                : 'One of TF2’s own files.'}
+          </p>
+          <Button kind="plate" wide icon="text" align="left" onClick={() => onOpenFile(source)}>
+            Show in file
+          </Button>
+        </section>
+      )}
+
+      {parts.length > 0 && (
+        <section>
+          <h2 className="hk-label">Made of</h2>
+          <ul className="parts">
+            {parts.map((p) => (
+              <li key={p.id}>
+                <Button kind="link" onClick={() => onSelect(p.id)}>
+                  {p.name}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <Advanced open={advanced} onToggle={onAdvanced}>
+        <div className="values code">
+          <p>
+            {choice.raw}
+            {choice.control && <span className="muted"> ({choice.control})</span>}
+          </p>
+          {source && <p className="muted">{source.file}</p>}
+          <table>
+            <tbody>
+              {choice.settings.map((s) => (
+                <tr key={s.key}>
+                  <th scope="row">{s.key}</th>
+                  <td>
+                    <Value setting={s} onChange={(value) => onChange({ do: 'set', id, key: s.key, value })} />
+                  </td>
+                  <td>
+                    <button
+                      type="button"
+                      onClick={() => onOpenFile(s.source)}
+                      title={`${s.source.file}, line ${s.source.line}`}
+                      aria-label={`Show ${s.key} in its file, line ${s.source.line}`}
+                    >
+                      {s.source.line}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Advanced>
+    </div>
+  );
+}
+
+/** One raw value. Enter or leaving the box keeps it, and Escape doesn't. */
+function Value({ setting, onChange }: { setting: Setting; onChange: (value: string) => void }) {
+  const [typed, setTyped] = useState<string | null>(null);
+  const finish = () => {
+    if (typed !== null && typed !== setting.value) onChange(typed);
+    setTyped(null);
+  };
+  return (
+    <input
+      type="text"
+      spellCheck={false}
+      aria-label={setting.key}
+      value={typed ?? setting.value}
+      onChange={(e) => setTyped(e.target.value)}
+      onBlur={finish}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') finish();
+        if (e.key === 'Escape') setTyped(null);
+      }}
+    />
+  );
+}

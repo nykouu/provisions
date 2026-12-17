@@ -1,0 +1,109 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    # A tag like v0.1.0 also makes a draft release with the installers.
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test on ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: Linux, runner: ubuntu-latest }
+          - { system: Windows, runner: windows-latest }
+          - { system: macOS, runner: macos-latest }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo fmt --all --check
+        if: matrix.system == 'Linux'
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  bundle:
+    name: Build for ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest system GitHub has, so it runs on older ones too.
+          - { system: Linux, runner: ubuntu-22.04, bundles: "deb,rpm,appimage", folder: target }
+          - { system: Windows, runner: windows-latest, bundles: "nsis,msi", folder: target }
+          # One app for both kinds of Mac.
+          - { system: macOS, runner: macos-latest, bundles: dmg, target: universal-apple-darwin, folder: target/universal-apple-darwin }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install what the window needs
+        if: matrix.system == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential file libfuse2 librsvg2-dev libssl-dev \
+            libwebkit2gtk-4.1-dev libxdo-dev patchelf rpm xdg-utils
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - if: matrix.system == 'macOS'
+        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: npm ci
+        working-directory: app
+      - run: npm test
+        working-directory: app
+      - name: Build the app and its installers
+        working-directory: app
+        shell: bash
+        run: npx tauri build --bundles ${{ matrix.bundles }} ${{ matrix.target && format('--target {0}', matrix.target) }} -- --locked
+      - uses: actions/upload-artifact@v7
+        with:
+          name: provisions-${{ matrix.system }}
+          if-no-files-found: error
+          path: |
+            ${{ matrix.folder }}/release/bundle/deb/*.deb
+            ${{ matrix.folder }}/release/bundle/rpm/*.rpm
+            ${{ matrix.folder }}/release/bundle/appimage/*.AppImage
+            ${{ matrix.folder }}/release/bundle/nsis/*.exe
+            ${{ matrix.folder }}/release/bundle/msi/*.msi
+            ${{ matrix.folder }}/release/bundle/dmg/*.dmg
+
+  release:
+    name: Draft a release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, bundle]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          pattern: provisions-*
+          merge-multiple: true
+      - name: Create it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          find files -type f -print0 | xargs -0 gh release create "$TAG" --draft --verify-tag --generate-notes --title "Provisions $TAG"

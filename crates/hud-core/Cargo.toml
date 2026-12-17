@@ -1,0 +1,19 @@
+[package]
+name = "hud-core"
+description = "Opens TF2 HUDs and describes them for an editor to show"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+fontdb = "0.24.0"
+hud-assets = { path = "../hud-assets" }
+hud-kv = { path = "../hud-kv" }
+hud-layout = { path = "../hud-layout" }
+image = { version = "0.25.6", default-features = false, features = ["png", "jpeg", "webp"] }
+serde = { version = "1", features = ["derive"] }
+ttf-parser = "0.25.1"
+
+[lints]
+workspace = true

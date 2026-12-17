@@ -1,0 +1,526 @@
+use crate::controls::is_container;
+use crate::merge::{Body, Entry, Layout, Origin};
+use crate::units::{self, Scale, Space};
+
+/// The size of the game's window in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Screen {
+    /// Width in pixels.
+    pub width: i32,
+    /// Height in pixels.
+    pub height: i32,
+}
+
+/// A rectangle in pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rect {
+    /// Left edge.
+    pub x: i32,
+    /// Top edge.
+    pub y: i32,
+    /// Width.
+    pub width: i32,
+    /// Height.
+    pub height: i32,
+}
+
+impl Rect {
+    /// The area two rectangles share.
+    pub fn overlap(self, other: Self) -> Option<Self> {
+        let x = self.x.max(other.x);
+        let y = self.y.max(other.y);
+        let width = (self.x + self.width).min(other.x + other.width) - x;
+        let height = (self.y + self.height).min(other.y + other.height) - y;
+        (width > 0 && height > 0).then_some(Self {
+            x,
+            y,
+            width,
+            height,
+        })
+    }
+}
+
+/// A point on a panel's edge that another panel can be pinned to.
+#[allow(missing_docs)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Corner {
+    #[default]
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    CentreTop,
+    CentreRight,
+    CentreBottom,
+    CentreLeft,
+}
+
+impl Corner {
+    const ALL: [(Self, &'static str); 8] = [
+        (Self::TopLeft, "PIN_TOPLEFT"),
+        (Self::TopRight, "PIN_TOPRIGHT"),
+        (Self::BottomLeft, "PIN_BOTTOMLEFT"),
+        (Self::BottomRight, "PIN_BOTTOMRIGHT"),
+        (Self::CentreTop, "PIN_CENTER_TOP"),
+        (Self::CentreRight, "PIN_CENTER_RIGHT"),
+        (Self::CentreBottom, "PIN_CENTER_BOTTOM"),
+        (Self::CentreLeft, "PIN_CENTER_LEFT"),
+    ];
+
+    /// Reads a name or a single digit. Anything else means the top left.
+    pub fn parse(text: &str) -> Self {
+        if text.len() == 1 {
+            let index = units::whole(text) as usize;
+            return Self::ALL.get(index).map_or(Self::TopLeft, |&(c, _)| c);
+        }
+        Self::ALL
+            .iter()
+            .find(|(_, name)| name.eq_ignore_ascii_case(text))
+            .map_or(Self::TopLeft, |&(c, _)| c)
+    }
+
+    /// Where the corner is on something of this size. Halves round down.
+    fn on(self, width: i32, height: i32) -> (i32, i32) {
+        let x = match self {
+            Self::TopLeft | Self::BottomLeft | Self::CentreLeft => 0,
+            Self::CentreTop | Self::CentreBottom => width / 2,
+            Self::TopRight | Self::BottomRight | Self::CentreRight => width,
+        };
+        let y = match self {
+            Self::TopLeft | Self::TopRight | Self::CentreTop => 0,
+            Self::CentreLeft | Self::CentreRight => height / 2,
+            Self::BottomLeft | Self::BottomRight | Self::CentreBottom => height,
+        };
+        (x, y)
+    }
+
+    /// Where the corner is on a panel of this size that's being pinned by it.
+    /// Unlike on the panel it's pinned to, the game rounds halves up.
+    pub fn on_own(self, width: i32, height: i32) -> (i32, i32) {
+        let (x, y) = self.on(width, height);
+        match self {
+            Self::CentreTop | Self::CentreBottom => (width - x, y),
+            Self::CentreLeft | Self::CentreRight => (x, height - y),
+            _ => (x, y),
+        }
+    }
+
+    /// Offsets from a pin push outwards, so they flip on the left and top.
+    fn direction(self) -> (i32, i32) {
+        let x = match self {
+            Self::TopLeft | Self::BottomLeft | Self::CentreLeft => -1,
+            _ => 1,
+        };
+        let y = match self {
+            Self::TopLeft | Self::TopRight | Self::CentreTop => -1,
+            _ => 1,
+        };
+        (x, y)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Pin {
+    sibling: String,
+    ours: Corner,
+    theirs: Corner,
+}
+
+/// A block that described a panel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Block {
+    /// Its name, which isn't always the panel's.
+    pub name: String,
+    /// Position in [`Scene::layouts`].
+    pub layout: usize,
+    /// Where it was written.
+    pub origin: Origin,
+    /// The panel whose own block this one is written inside, if any.
+    pub inside: Option<PanelId>,
+}
+
+/// How a panel follows another one around.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pinned {
+    /// The panel it follows.
+    pub sibling: PanelId,
+    /// Which way its `xpos` and `ypos` push it: 1 for right or down, and -1
+    /// for left or up.
+    pub direction: (i32, i32),
+    /// The corner of its own that stays put when its size changes.
+    pub corner: Corner,
+}
+
+/// A value that decides something about a panel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Setting {
+    /// The name, such as `xpos`.
+    pub key: String,
+    /// The value as written.
+    pub value: String,
+    /// Position in [`Scene::layouts`].
+    pub layout: usize,
+    /// Where it was written.
+    pub origin: Origin,
+}
+
+/// Identifies a [`Panel`] in a [`Scene`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PanelId(usize);
+
+/// One thing on screen.
+#[derive(Clone, Debug)]
+pub struct Panel {
+    /// The name other panels and the game know it by.
+    pub name: String,
+    /// The kind of control, if the layout says.
+    pub control: Option<String>,
+    /// What it sits inside. `None` for the screen itself.
+    pub parent: Option<PanelId>,
+    /// Place and size as written, before any pin is followed.
+    pub rect: Rect,
+    /// Whether the layout shows it. The game can change this while playing.
+    pub visible: bool,
+    /// Higher is drawn later. Ties keep their order.
+    pub z: i32,
+    /// The blocks that described it, in the order they were applied.
+    pub blocks: Vec<Block>,
+    /// Every value that applies to it.
+    pub settings: Vec<Setting>,
+    /// Whether the game's code decides where it goes.
+    pub fixed: bool,
+    pin: Option<Pin>,
+}
+
+/// Everything on one screen.
+#[derive(Clone, Debug)]
+pub struct Scene {
+    scale: Scale,
+    panels: Vec<Panel>,
+    layouts: Vec<Layout>,
+}
+
+impl Scene {
+    /// An empty screen. Its own panel is [`Scene::ROOT`].
+    pub fn new(screen: Screen) -> Self {
+        let root = Panel {
+            rect: Rect {
+                x: 0,
+                y: 0,
+                width: screen.width,
+                height: screen.height,
+            },
+            ..Panel::new("", None)
+        };
+        Self {
+            scale: Scale::new(screen.height),
+            panels: vec![root],
+            layouts: Vec::new(),
+        }
+    }
+
+    /// The panel that covers the whole screen.
+    pub const ROOT: PanelId = PanelId(0);
+
+    /// Adds a panel that the game's own code creates.
+    pub fn add_panel(&mut self, parent: PanelId, name: &str) -> PanelId {
+        self.panels.push(Panel::new(name, Some(parent)));
+        PanelId(self.panels.len() - 1)
+    }
+
+    /// Makes a panel as big as the screen, as the game does for some.
+    pub(crate) fn fill(&mut self, id: PanelId) {
+        self.panels[id.0].rect = self.panels[0].rect;
+    }
+
+    /// Puts a panel where the game's code wants it, whatever its layout says.
+    pub(crate) fn fix(&mut self, id: PanelId, x: i32, y: i32) {
+        let panel = &mut self.panels[id.0];
+        (panel.rect.x, panel.rect.y) = (x, y);
+        panel.pin = None;
+        panel.fixed = true;
+    }
+
+    /// Shows a panel whatever its layout says.
+    pub(crate) fn show(&mut self, id: PanelId) {
+        self.panels[id.0].visible = true;
+    }
+
+    /// Applies a layout file to a panel, creating whatever it describes.
+    pub fn apply(&mut self, host: PanelId, layout: Layout) {
+        let source = self.layouts.len();
+        self.apply_blocks(host, &layout.entries, source, true);
+        self.layouts.push(layout);
+    }
+
+    /// The files that have been applied.
+    pub fn layouts(&self) -> &[Layout] {
+        &self.layouts
+    }
+
+    /// Every panel, in the order the game would create them.
+    pub fn panels(&self) -> impl Iterator<Item = (PanelId, &Panel)> {
+        self.panels
+            .iter()
+            .enumerate()
+            .map(|(i, panel)| (PanelId(i), panel))
+    }
+
+    /// One panel.
+    pub fn panel(&self, id: PanelId) -> &Panel {
+        &self.panels[id.0]
+    }
+
+    /// Finds a panel directly inside another. Ignores upper and lower case.
+    pub fn child(&self, parent: PanelId, name: &str) -> Option<PanelId> {
+        self.panels()
+            .find(|(_, p)| p.parent == Some(parent) && p.name.eq_ignore_ascii_case(name))
+            .map(|(id, _)| id)
+    }
+
+    /// Follows names down from the screen.
+    pub fn find(&self, path: &[&str]) -> Option<PanelId> {
+        path.iter()
+            .try_fold(Self::ROOT, |id, name| self.child(id, name))
+    }
+
+    /// Where a panel ends up on screen.
+    pub fn screen_rect(&self, id: PanelId) -> Rect {
+        let panel = self.panel(id);
+        let (mut x, mut y) = self.place_in_parent(id, &mut Vec::new());
+        if let Some(parent) = panel.parent {
+            let parent = self.screen_rect(parent);
+            x += parent.x;
+            y += parent.y;
+        }
+        Rect { x, y, ..panel.rect }
+    }
+
+    /// The part of a panel that isn't cut off by whatever it sits inside, or
+    /// `None` if it's cut off completely.
+    pub fn visible_rect(&self, id: PanelId) -> Option<Rect> {
+        let mut rect = self.screen_rect(id);
+        let mut parent = self.panel(id).parent;
+        while let Some(id) = parent {
+            rect = rect.overlap(self.screen_rect(id))?;
+            parent = self.panel(id).parent;
+        }
+        Some(rect)
+    }
+
+    /// What a panel's place and size are measured against.
+    pub fn space(&self, id: PanelId) -> Space {
+        self.space_for(id, self.panel(id).setting("proportionalToParent"))
+    }
+
+    /// Places are measured against the whole screen, not the parent, unless a
+    /// panel asks otherwise.
+    fn space_for(&self, id: PanelId, to_parent: Option<&str>) -> Space {
+        let Rect { width, height, .. } = match self.panel(id).parent {
+            Some(parent) if to_parent.is_some_and(|v| units::whole(v) == 1) => {
+                self.panel(parent).rect
+            }
+            _ => self.panel(Self::ROOT).rect,
+        };
+        Space { width, height }
+    }
+
+    /// Turns units into pixels for this screen.
+    pub fn scale(&self) -> Scale {
+        self.scale
+    }
+
+    /// How a panel follows another one, if it's pinned.
+    pub fn pinned_to(&self, id: PanelId) -> Option<Pinned> {
+        let panel = self.panel(id);
+        let pin = panel.pin.as_ref()?;
+        let sibling = self.child(panel.parent?, &pin.sibling)?;
+        (sibling != id).then(|| Pinned {
+            sibling,
+            direction: pin.theirs.direction(),
+            corner: pin.ours,
+        })
+    }
+
+    fn place_in_parent(&self, id: PanelId, following: &mut Vec<PanelId>) -> (i32, i32) {
+        let panel = self.panel(id);
+        let Rect {
+            x,
+            y,
+            width,
+            height,
+        } = panel.rect;
+        let sibling = panel
+            .pin
+            .as_ref()
+            .zip(panel.parent)
+            .and_then(|(pin, parent)| {
+                let sibling = self.child(parent, &pin.sibling)?;
+                Some((pin, sibling))
+            });
+        let Some((pin, sibling)) = sibling else {
+            return (x, y);
+        };
+        following.push(id);
+        // Two panels pinned to each other have no right answer.
+        if following.contains(&sibling) {
+            return (x, y);
+        }
+        let base = self.place_in_parent(sibling, following);
+        let size = self.panel(sibling).rect;
+        let theirs = pin.theirs.on(size.width, size.height);
+        let ours = pin.ours.on_own(width, height);
+        let direction = pin.theirs.direction();
+        (
+            base.0 + theirs.0 - ours.0 + x * direction.0,
+            base.1 + theirs.1 - ours.1 + y * direction.1,
+        )
+    }
+
+    fn apply_blocks(&mut self, host: PanelId, blocks: &[Entry], source: usize, top: bool) {
+        for block in blocks {
+            if !matches!(block.body, Body::Block(_)) {
+                continue;
+            }
+            let is_host = self.panel(host).name.eq_ignore_ascii_case(&block.key);
+            let existing = if is_host {
+                Some(host)
+            } else {
+                self.child(host, &block.key)
+            };
+            let control = block.value("ControlName");
+            let target = match existing {
+                Some(id) => id,
+                // At the top of a file, a block with no control is usually for
+                // a panel the game makes itself. Deeper down it's just data.
+                None if control.is_some() || top => self.add_panel(host, &block.key),
+                None => continue,
+            };
+            self.apply_block(target, block, source, (!top).then_some(host));
+        }
+    }
+
+    fn has_picture(&self, id: PanelId) -> bool {
+        let control = self.panel(id).control.as_deref();
+        control.is_some_and(|c| c.eq_ignore_ascii_case("CExImageButton"))
+    }
+
+    fn apply_block(&mut self, id: PanelId, block: &Entry, source: usize, inside: Option<PanelId>) {
+        let space = self.space_for(id, block.value("proportionalToParent"));
+        let scale = self.scale;
+        let panel = &mut self.panels[id.0];
+
+        let rect = &mut panel.rect;
+        (rect.width, rect.height) = units::size(
+            block.value("wide"),
+            block.value("tall"),
+            (rect.width, rect.height),
+            space,
+            scale,
+        );
+        if let Some(text) = block.value("xpos") {
+            rect.x = units::position(text, rect.width, space.width, scale);
+        }
+        if let Some(text) = block.value("ypos") {
+            rect.y = units::position(text, rect.height, space.height, scale);
+        }
+
+        if let Some(z) = block.value("zpos") {
+            panel.z = units::whole(z);
+        }
+        match block.value("visible").map_or(1, units::whole) {
+            0 => panel.visible = false,
+            1 => panel.visible = true,
+            _ => {}
+        }
+        if let Some(control) = block.value("ControlName") {
+            panel.control = Some(control.to_owned());
+        }
+        if let Some(name) = block.value("fieldName") {
+            panel.name = name.to_owned();
+        }
+        let corner = |key| block.value(key).map_or(Corner::TopLeft, Corner::parse);
+        panel.pin = block.value("pin_to_sibling").map(|sibling| Pin {
+            sibling: sibling.to_owned(),
+            ours: corner("pin_corner_to_sibling"),
+            theirs: corner("pin_to_sibling_corner"),
+        });
+        panel.blocks.push(Block {
+            name: block.key.clone(),
+            layout: source,
+            origin: block.origin,
+            inside,
+        });
+        panel.apply_settings(block, source);
+
+        if panel.control.as_deref().is_none_or(is_container) {
+            self.apply_blocks(id, block.entries(), source, false);
+        } else if let Some(image) = block.get("SubImage").filter(|_| self.has_picture(id)) {
+            // Buttons of this kind make their own panel for a picture.
+            let target = self
+                .child(id, "SubImage")
+                .unwrap_or_else(|| self.add_panel(id, "SubImage"));
+            self.apply_block(target, image, source, Some(id));
+        }
+    }
+}
+
+impl Panel {
+    /// The value with this name. Ignores upper and lower case.
+    pub fn setting(&self, key: &str) -> Option<&str> {
+        self.settings
+            .iter()
+            .find(|s| s.key.eq_ignore_ascii_case(key))
+            .map(|s| s.value.as_str())
+    }
+
+    /// The first value with a name wins within a block, but a later block
+    /// replaces an earlier one.
+    fn apply_settings(&mut self, block: &Entry, layout: usize) {
+        let mut seen: Vec<&str> = Vec::new();
+        for entry in block.entries() {
+            let Body::Value(value) = &entry.body else {
+                continue;
+            };
+            if seen.iter().any(|key| key.eq_ignore_ascii_case(&entry.key)) {
+                continue;
+            }
+            seen.push(&entry.key);
+            let setting = Setting {
+                key: entry.key.clone(),
+                value: value.clone(),
+                layout,
+                origin: entry.origin,
+            };
+            match self
+                .settings
+                .iter_mut()
+                .find(|s| s.key.eq_ignore_ascii_case(&entry.key))
+            {
+                Some(existing) => *existing = setting,
+                None => self.settings.push(setting),
+            }
+        }
+    }
+
+    /// Every panel starts at 64 by 24 pixels until told otherwise.
+    fn new(name: &str, parent: Option<PanelId>) -> Self {
+        Self {
+            name: name.to_owned(),
+            control: None,
+            parent,
+            rect: Rect {
+                x: 0,
+                y: 0,
+                width: 64,
+                height: 24,
+            },
+            visible: true,
+            z: 0,
+            blocks: Vec::new(),
+            settings: Vec::new(),
+            fixed: false,
+            pin: None,
+        }
+    }
+}

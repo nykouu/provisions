@@ -1,0 +1,7 @@
+/target
+# Never commit files from the game
+*.vpk
+*.vtf
+node_modules/
+/app/dist/
+/app/src-tauri/gen/

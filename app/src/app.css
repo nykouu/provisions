@@ -1,0 +1,662 @@
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: var(--bg);
+}
+h1,
+h2,
+p,
+ul,
+ol {
+  margin: 0;
+  padding: 0;
+}
+.muted {
+  color: var(--text-muted);
+}
+.hk button.hk-ib.bare {
+  flex: none;
+}
+
+/* Start */
+.start {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.start > header {
+  box-sizing: border-box;
+  padding: 72px max(24px, calc(50% - 520px)) 28px;
+  border-bottom: 2px solid var(--rail);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.start h1 {
+  font-size: 52px;
+}
+.start .game {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.start .ok {
+  color: var(--ok);
+}
+.start .bad {
+  color: var(--warn);
+}
+.start > main {
+  padding: 36px max(24px, calc(50% - 520px));
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+.picks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+}
+.hk .pick {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 24px;
+  border: 0;
+  border-radius: var(--radius-md);
+  text-align: left;
+  background: linear-gradient(var(--panel-top), var(--panel-bottom));
+}
+.hk .pick.tan {
+  color: var(--ink);
+  background: linear-gradient(var(--tan-200), var(--tan-300) 50%, var(--tan-400));
+  box-shadow:
+    inset 0 3px 0 var(--tan-100),
+    inset 0 -3px 0 var(--tan-500);
+}
+.pick:hover:not(:disabled),
+.pick.over {
+  outline: 3px solid var(--text);
+}
+.pick svg {
+  width: 100%;
+  height: 150px;
+  margin-bottom: 10px;
+}
+.installed {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.installed button {
+  min-height: 48px;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 18px 0 14px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--well);
+}
+.installed button:hover:not(:disabled) {
+  background: var(--panel-top);
+}
+
+/* Viewer */
+.viewer {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.viewer > header {
+  flex: none;
+  height: 68px;
+  border-bottom: 2px solid var(--rail);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: end;
+}
+.viewer > header > div:not(.hk-tabs) {
+  height: 66px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px;
+  min-width: 0;
+}
+.viewer > header .hk-tabs {
+  margin-bottom: -2px;
+}
+.viewer > header .hk-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.viewer > header .end {
+  justify-content: flex-end;
+}
+.columns {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 16px;
+  padding: 16px;
+}
+.list {
+  width: 232px;
+  flex: none;
+  padding: 16px 8px 8px;
+  overflow-y: auto;
+}
+.list > h2 {
+  margin: 0 0 10px 8px;
+  font-size: 18px;
+}
+.more {
+  width: 100%;
+  min-height: 40px;
+  margin-top: 8px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.columns > main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.tools {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+}
+.unseen {
+  color: var(--warn);
+}
+.tools .hk-btn {
+  margin-left: auto;
+}
+.room {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.stage {
+  position: relative;
+  flex: none;
+  overflow: hidden;
+  background: var(--scene);
+  outline: 2px solid var(--well);
+}
+.stage > svg,
+.stage > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.screen {
+  position: absolute;
+  inset: 0 auto auto 0;
+  transform-origin: 0 0;
+}
+.thing {
+  position: absolute;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.thing.label {
+  display: flex;
+  /* TF2 spaces every letter the same, whatever comes next. */
+  font-kerning: none;
+  font-variant-ligatures: none;
+}
+.thing.missing {
+  display: grid;
+  place-items: center;
+  background: rgba(42, 39, 37, 0.35);
+  box-shadow: inset 0 0 0 2px rgba(236, 228, 204, 0.3);
+  color: rgba(236, 228, 204, 0.5);
+}
+.thing.by-game {
+  border: 3px dashed rgba(42, 39, 37, 0.6);
+}
+.thing.by-game span {
+  display: inline-block;
+  padding: 6px 14px;
+  background: rgba(42, 39, 37, 0.75);
+  font: 400 24px/1.3 var(--font-name);
+}
+.shapes {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  gap: 22px;
+  padding: 3px;
+}
+.side {
+  width: 296px;
+  flex: none;
+  overflow-y: auto;
+}
+.side .empty {
+  margin: 200px 20px 0;
+  text-align: center;
+  color: var(--text-muted);
+}
+.details {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.details h1 {
+  font-size: 24px;
+  overflow-wrap: anywhere;
+}
+.details section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.details section h2 {
+  margin-bottom: 2px;
+}
+.details section .hk-btn {
+  margin-top: 6px;
+}
+.details .file {
+  overflow-wrap: anywhere;
+}
+.parts {
+  list-style: none;
+}
+.values {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.values table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.values tr {
+  border-top: 1px solid var(--panel-top);
+}
+.values th,
+.values td {
+  padding: 5px 0;
+  vertical-align: top;
+  text-align: left;
+  font-weight: 400;
+}
+.values th {
+  width: 46%;
+  padding-right: 8px;
+  color: var(--text-muted);
+}
+.values td:last-child {
+  width: 44px;
+  text-align: right;
+}
+.values button {
+  min-width: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: right;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* A file */
+.side.files {
+  width: min(560px, 42%);
+  padding: 12px;
+  overflow: hidden;
+}
+.file-view {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.file-view > header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.file-view .hk-select {
+  flex: 1;
+  min-width: 0;
+}
+.file-view optgroup,
+.file-view option {
+  background: var(--bg);
+  color: var(--text);
+}
+.editor {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  padding: 0;
+  overflow: hidden;
+  line-height: 20px;
+}
+.editor .lines {
+  flex: none;
+  overflow: hidden;
+  padding: 10px 8px 0 12px;
+  color: var(--text-muted);
+  text-align: right;
+}
+.editor pre {
+  margin: 0;
+  font: inherit;
+}
+.hk .editor textarea {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px 10px 4px;
+  border: 0;
+  outline-offset: -3px;
+  resize: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  line-height: inherit;
+  white-space: pre;
+  tab-size: 4;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.editor textarea::selection {
+  background: var(--plate);
+}
+
+@media (max-width: 1280px) {
+  .columns {
+    gap: 12px;
+    padding: 12px;
+  }
+  .list {
+    width: 196px;
+  }
+  .side {
+    width: 248px;
+  }
+  .shapes {
+    gap: 14px;
+  }
+  .tools > .muted {
+    display: none;
+  }
+}
+
+/* Editing */
+.stage {
+  touch-action: none;
+}
+.moving {
+  transform: translate(var(--dx), var(--dy)) scale(var(--kx), var(--ky));
+}
+.frame {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.stage .grip-hit {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  margin: -14px 0 0 -14px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: nwse-resize;
+  touch-action: none;
+}
+.viewer > header .saved {
+  white-space: nowrap;
+}
+.list > .hint {
+  margin: -4px 8px 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.details .title {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.values input {
+  width: 100%;
+  min-height: 26px;
+  box-sizing: border-box;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--well);
+}
+.ask {
+  width: min(480px, calc(100% - 48px));
+  border: 0;
+  color: var(--text);
+}
+.ask::backdrop {
+  background: rgba(20, 18, 16, 0.72);
+}
+.ask form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.ask h2 {
+  font-size: 22px;
+}
+.ask .buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.ask .command {
+  padding: 8px 12px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.toast {
+  position: absolute;
+  left: 50%;
+  bottom: 24px;
+  z-index: 5;
+  width: max-content;
+  max-width: min(560px, calc(100% - 48px));
+  transform: translateX(-50%);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+  border-radius: var(--radius-md);
+}
+
+/* The app's own window frame */
+.frame-of-window {
+  box-sizing: border-box;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--rail);
+}
+.frame-of-window > .inside {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.title-bar {
+  flex: none;
+  height: 36px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  background: var(--well);
+  border-bottom: 2px solid var(--plate);
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+.title-bar > .hk-caps {
+  font-size: 15px;
+  color: var(--tan-300);
+}
+.title-bar > .extra {
+  padding-left: 14px;
+  font-size: 13px;
+  /* The space beside the link still moves the window. */
+  justify-self: start;
+}
+.title-bar .hk-link {
+  min-height: 34px;
+}
+.window-buttons {
+  justify-self: end;
+  display: flex;
+}
+.hk .window-buttons button {
+  width: 46px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--tan-200);
+}
+.window-buttons button:hover {
+  background: var(--plate);
+}
+.window-buttons button.close:hover {
+  background: var(--red);
+  color: var(--cream);
+}
+.window-buttons button:focus-visible {
+  outline-offset: -3px;
+}
+
+/* Screens, and the match they show */
+.viewer > header > div.screens {
+  align-items: flex-end;
+  gap: 14px;
+}
+.screens .hk-select {
+  width: 190px;
+  margin-bottom: 8px;
+}
+.screens .hk-select[data-on] select {
+  border-color: var(--select);
+}
+.moment {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 14px;
+  padding: 12px 14px;
+}
+.moment .hk-input {
+  width: 84px;
+  box-sizing: border-box;
+}
+.moment > p {
+  align-self: center;
+}
+.tools .hk-btn ~ .hk-btn {
+  margin-left: 0;
+}
+
+/* Larger questions */
+.ask.wide {
+  width: min(640px, calc(100% - 48px));
+  flex-direction: column;
+  gap: 16px;
+}
+.ask.wide[open] {
+  display: flex;
+}
+.copy {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 6px;
+}
+.copy pre {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.ask.fonts {
+  height: min(720px, calc(100% - 48px));
+}
+.font-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px;
+}
+.font-list h3 {
+  margin: 10px 8px 6px;
+}
+.hk .font-list button {
+  width: 100%;
+  min-height: 44px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 4px 10px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+.font-list button:hover {
+  background: var(--panel-top);
+}
+.font-list button[aria-pressed='true'] {
+  background: var(--plate);
+  box-shadow: inset 4px 0 0 var(--select);
+}
+.font-list .sample {
+  overflow: hidden;
+  font-size: 22px;
+  line-height: 1.3;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}

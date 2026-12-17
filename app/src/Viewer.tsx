@@ -1,0 +1,554 @@
+// The editor's window: what's on the screen, the screen itself, and details.
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import * as api from './api';
+import { Ask, AskName, AskWords } from './Ask';
+import { Details } from './Details';
+import { FileView } from './FileView';
+import { FontPicker } from './FontPicker';
+import { loadHudFonts } from './fonts';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { Button, Checkbox, ElementRow, IconButton, Notice, RatioPreview, Tabs } from './kit/kit';
+import { Scene, warnings, type Eyes } from './scene';
+import { MomentBar, USUAL } from './MomentBar';
+import { Stage, type Move } from './Stage';
+import { SHAPES, useEditor } from './useEditor';
+
+/** The two that people change most have tabs, and the rest are in a list. */
+const TABS: Record<string, api.Kind> = { 'In-game': 'main-hud', 'Main menu': 'main-menu' };
+const MORE: Record<string, api.Kind> = {
+  Scoreboard: 'scoreboard',
+  'Class select': 'class-select',
+  'Team select': 'team-select',
+  Spectating: 'spectating',
+  'Spectating a tournament': 'tournament',
+  'After dying': 'freeze-cam',
+  'Round results': 'round-end',
+};
+const SCREENS = { ...TABS, ...MORE };
+
+const sceneFor = (view: api.View, shape: number, eyes: Eyes) =>
+  new Scene(view, SHAPES[shape]!.width, SHAPES[shape]!.height, eyes);
+
+/** A question that's open, and what happens after it. */
+type Asking =
+  | { what: 'name'; error: string | null; then: () => void }
+  | { what: 'conflict'; files: string[]; then: () => void }
+  | { what: 'leave'; then: () => void }
+  | { what: 'switch'; rivals: string[] }
+  | { what: 'ready'; restart: boolean }
+  | { what: 'words'; of: api.Element; group: string }
+  | { what: 'font'; id: string; words: string; family: string };
+
+interface Props {
+  hud: api.Opened;
+  /** The last thing an AI app did to this HUD. */
+  news: api.ChangedByAi | null;
+  onBack: () => void;
+}
+
+export function Viewer({ hud: opened, news, onBack }: Props) {
+  const [hud, setHud] = useState(opened);
+  const [tab, setTab] = useState('In-game');
+  const [shape, setShape] = useState(2);
+  const [compact, setCompact] = useState(opened.plays_compact);
+  const [eyes, setEyes] = useState<Eyes>({});
+  const [selected, setSelected] = useState<string | null>(null);
+  const [big, setBig] = useState(false);
+  const [advanced, setAdvanced] = useState(false);
+  const [rest, setRest] = useState(false);
+  const [file, setFile] = useState<{ file: string; line: number } | null>(null);
+  const [moment, setMoment] = useState(USUAL);
+  const [pretending, setPretending] = useState(false);
+  const [asking, setAsking] = useState<Asking | null>(null);
+  const [toast, setToast] = useState<ReactNode>(null);
+  /** Whether something was saved that TF2 only reads when it starts. */
+  const restart = useRef(false);
+
+  const editor = useEditor(SCREENS[tab]!, compact, shape, moment);
+  const { loaded, version, refresh, status, move, setMove, change, undo, redo, settled, setError } = editor;
+
+  const scene = useMemo(() => loaded && sceneFor(loaded.view, loaded.shape, eyes), [loaded, eyes]);
+  const small = useMemo(() => loaded?.small.map((view, i) => sceneFor(view, i, eyes)), [loaded, eyes]);
+  const problems = useMemo(() => warnings(small ?? []), [small]);
+  const choice = selected ? scene?.byId.get(selected) : undefined;
+  const group = choice && scene?.groupOf(choice);
+
+  // Something new is chosen right away, ready to be put in its place.
+  const before = useRef<ReadonlySet<string> | null>(null);
+  const add = (e: api.Element, area: api.Area, words: string, path: string | null) => {
+    before.current = new Set(loaded?.view.elements.map((e) => e.id));
+    void change({ do: 'add', id: e.id, area, words }, '', path);
+  };
+  useEffect(() => {
+    const known = before.current;
+    const made = known && loaded?.view.elements.find((e) => e.added && !known.has(e.id));
+    if (!made) return;
+    before.current = null;
+    setSelected(made.id);
+  }, [loaded]);
+
+  const drop = (to: Move) => {
+    setMove(to);
+    const letters = (scene?.parts(to.id).length ?? 0) > 0;
+    void change({ do: 'place', id: to.id, from: to.from, to: to.to, letters });
+  };
+
+  /** Saves, asking whatever needs asking, then carries on. */
+  const save = useCallback(
+    async (then: () => void, name: string | null = null, anyway = false) => {
+      await settled();
+      try {
+        const saving = await api.save(name, anyway);
+        if (saving.result === 'needs-name') {
+          setAsking({ what: 'name', error: null, then });
+        } else if (saving.result === 'changed-outside') {
+          setAsking({ what: 'conflict', files: saving.files, then });
+        } else {
+          setAsking(null);
+          setHud(saving.hud);
+          editor.setStatus(saving.status);
+          restart.current ||= saving.restart;
+          setToast(
+            saving.backup ? (
+              <Notice kind="ok" title="Saved">
+                The original is in your backups.{' '}
+                <Button kind="link" onClick={() => api.showBackups().catch((e) => setError(api.explain(e)))}>
+                  Show backups
+                </Button>
+              </Notice>
+            ) : null,
+          );
+          then();
+        }
+      } catch (e) {
+        if (name === null) setError(api.explain(e));
+        else setAsking({ what: 'name', error: api.explain(e), then });
+      }
+    },
+    [settled, setError, editor.setStatus],
+  );
+
+  const putInGame = useCallback(async () => {
+    try {
+      const noticed = await api.putInGame();
+      setAsking({ what: 'ready', restart: noticed || restart.current });
+      restart.current = false;
+    } catch (e) {
+      setAsking(null);
+      setError(api.explain(e));
+    }
+  }, [setError]);
+
+  const tryIt = useCallback(
+    () =>
+      save(async () => {
+        try {
+          const { rivals } = await api.plan();
+          if (rivals.length) setAsking({ what: 'switch', rivals });
+          else await putInGame();
+        } catch (e) {
+          setError(api.explain(e));
+        }
+      }),
+    [save, putInGame, setError],
+  );
+
+  const leave = (then: () => void) => {
+    if (status.unsaved) setAsking({ what: 'leave', then });
+    else then();
+  };
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), 8000);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  // Fonts made for a new letter size are the same files, but a saved HUD can
+  // bring its own.
+  useEffect(() => void loadHudFonts(hud.fonts), [hud.fonts]);
+  useEffect(() => {
+    let wanted = true;
+    api.fonts().then(
+      (fonts) =>
+        wanted && setHud((hud) => (JSON.stringify(hud.fonts) === JSON.stringify(fonts) ? hud : { ...hud, fonts })),
+      () => undefined,
+    );
+    return () => {
+      wanted = false;
+    };
+  }, [version]);
+
+  useEffect(() => {
+    if (!news) return;
+    setHud(news.hud);
+    editor.setStatus(news.status);
+    refresh();
+  }, [news, refresh, editor.setStatus]);
+
+  /** Where something new goes: in the middle of its group, at a handy size. */
+  const spotIn = (e: api.Element, width: number, height: number): api.Area => {
+    const [x, y, w, h] = scene!.extent(e);
+    const unit = SHAPES[shape]!.height / 480;
+    const [wide, tall] = [width * unit, height * unit];
+    return [x + (w - wide) / 2, y + (h - tall) / 2, wide, tall];
+  };
+  const addPicture = async (e: api.Element) => {
+    const path = await api.pickPicture();
+    if (path) add(e, spotIn(e, 40, 40), '', path);
+  };
+  const changePicture = async (e: api.Element) => {
+    const path = await api.pickPicture();
+    if (path) void change({ do: 'picture', id: e.id, name: '' }, '', path);
+  };
+
+  // A picture dropped on the screen joins whatever is chosen, or replaces it
+  // if it's a picture too.
+  const dropped = useRef((_paths: string[]) => undefined as void);
+  dropped.current = (paths) => {
+    const path = paths.find((p) => api.PICTURES.includes(p.slice(p.lastIndexOf('.') + 1).toLowerCase()));
+    if (asking) return;
+    if (!path) setError('Only pictures can be dropped here: PNG, JPEG or WebP.');
+    else if (!choice) setError('Choose part of your HUD first, then drop the picture again.');
+    else if (choice.picture) void change({ do: 'picture', id: choice.id, name: '' }, '', path);
+    else add(choice, spotIn(choice, 40, 40), '', path);
+  };
+  useEffect(() => {
+    const stop = getCurrentWebview().onDragDropEvent(({ payload }) => {
+      if (payload.type === 'drop' && payload.paths.length) dropped.current(payload.paths);
+    });
+    return () => void stop.then((f) => f());
+  }, []);
+
+  const unsaved = useRef(false);
+  unsaved.current = status.unsaved;
+  useEffect(() => {
+    const appWindow = getCurrentWindow();
+    const stop = appWindow.onCloseRequested((event) => {
+      if (!unsaved.current) return;
+      event.preventDefault();
+      setAsking({ what: 'leave', then: () => void appWindow.destroy() });
+    });
+    return () => void stop.then((f) => f());
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (asking) return;
+      const ctrl = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      if (ctrl && key === 's') void save(() => undefined);
+      else if (
+        (e.target instanceof HTMLInputElement && e.target.type !== 'checkbox') ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      )
+        return;
+      else if (ctrl && key === 'z' && !e.shiftKey) void undo();
+      else if (ctrl && (key === 'y' || key === 'z')) void redo();
+      else if (key === 'escape') setSelected(null);
+      else if (key.startsWith('arrow') && choice && scene && !choice.locked && !ctrl && !e.altKey) {
+        if (e.target instanceof HTMLElement && e.target.role === 'tab') return;
+        // The smallest step that the files can hold.
+        const step = (SHAPES[shape]!.height / 480) * (e.shiftKey ? 10 : 1);
+        const [dx, dy] = { arrowleft: [-step, 0], arrowright: [step, 0], arrowup: [0, -step], arrowdown: [0, step] }[
+          key
+        ] as [number, number];
+        const from = scene.extent(choice);
+        const to: api.Area = [from[0] + dx, from[1] + dy, from[2], from[3]];
+        void change({ do: 'place', id: choice.id, from, to, letters: false }, `nudge ${choice.id}`);
+      } else return;
+      e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [asking, choice, scene, shape, change, undo, redo, save]);
+
+  const changeTab = (name: string) => {
+    setTab(name);
+    setSelected(null);
+  };
+  const row = (e: api.Element) => (
+    <ElementRow
+      key={e.id}
+      name={e.name}
+      note={e.note || undefined}
+      selected={group === e}
+      visible={scene!.isOn(e)}
+      onSelect={() => setSelected(e.id)}
+      onVisible={(on) => setEyes({ ...eyes, [e.id]: on })}
+    />
+  );
+  const main = scene?.view.main.map((id) => scene.byId.get(id)!) ?? [];
+  const others = scene?.view.elements.filter((e) => !e.parent && !scene.view.main.includes(e.id)) ?? [];
+  // A HUD has two layouts, and TF2 only shows one of them.
+  const unseen =
+    compact === hud.plays_compact
+      ? null
+      : `Your TF2 won’t show this layout, because its minimal HUD is turned ${compact ? 'off' : 'on'}`;
+  const at = loaded && SHAPES[loaded.shape]!;
+
+  return (
+    <div className="hk viewer">
+      <header className="hk-bar">
+        <div>
+          <IconButton icon="back" label="Back to start" bare onClick={() => leave(onBack)} />
+          <span className="hk-name">{hud.name}</span>
+          <span className="muted saved" role="status">
+            {status.unsaved ? 'Not saved yet' : hud.folder ? 'Saved' : ''}
+          </span>
+        </div>
+        <div className="screens">
+          <Tabs label="Screens" items={Object.keys(TABS)} value={tab} onChange={changeTab} />
+          <span className="hk-select" data-on={tab in MORE || undefined}>
+            <select aria-label="More screens" value={tab in MORE ? tab : ''} onChange={(e) => changeTab(e.target.value)}>
+              <option value="" disabled>
+                More screens
+              </option>
+              {Object.keys(MORE).map((name) => (
+                <option key={name}>{name}</option>
+              ))}
+            </select>
+          </span>
+        </div>
+        <div className="end">
+          <IconButton icon="undo" label="Undo" bare disabled={!status.can_undo} onClick={undo} />
+          <IconButton icon="redo" label="Redo" bare disabled={!status.can_redo} onClick={redo} />
+          <Button disabled={!status.unsaved} onClick={() => save(() => undefined)}>
+            Save
+          </Button>
+          <Button kind="primary" icon="play" onClick={tryIt}>
+            Try it in TF2
+          </Button>
+        </div>
+      </header>
+
+      <div className="columns">
+        {!big && !file && (
+          <aside aria-label="On this screen" className="hk-panel list">
+            <h2 className="hk-caps">On this screen</h2>
+            <p className="hint">The eyes only change this preview.</p>
+            {main.map(row)}
+            {others.length > 0 && (
+              <>
+                <button type="button" className="more" aria-expanded={rest} onClick={() => setRest(!rest)}>
+                  {rest ? 'Show less' : `${others.length} more`}
+                </button>
+                {rest && others.map(row)}
+              </>
+            )}
+          </aside>
+        )}
+
+        <main>
+          <div className="tools">
+            <Checkbox label="Compact" checked={compact} onChange={setCompact} />
+            {unseen ? (
+              <span className="unseen" role="status">
+                {unseen}
+              </span>
+            ) : (
+              <span className="muted">This is the layout your TF2 shows</span>
+            )}
+            {tab === 'In-game' && (
+              <Button kind="plate" onClick={() => setPretending(!pretending)}>
+                {pretending ? 'Hide the match' : 'Change the match'}
+              </Button>
+            )}
+            <Button kind="plate" onClick={() => setFile(file ? null : { file: 'scripts/hudlayout.res', line: 1 })}>
+              {file ? 'Close files' : 'Files'}
+            </Button>
+            {!file && (
+              <Button kind="plate" onClick={() => setBig(!big)}>
+                {big ? 'Show everything' : 'Bigger view'}
+              </Button>
+            )}
+          </div>
+          {pretending && tab === 'In-game' && <MomentBar moment={moment} onChange={setMoment} />}
+          {scene && at && (
+            <Stage
+              scene={scene}
+              kind={loaded.kind}
+              width={at.width}
+              height={at.height}
+              selected={selected}
+              move={move}
+              onMove={setMove}
+              onDrop={drop}
+              onSelect={(id) => {
+                setSelected(id);
+                // The file follows along.
+                const source = file && id ? scene.byId.get(id)?.source : null;
+                if (source) setFile(source);
+              }}
+            />
+          )}
+          {!big && small && (
+            <section aria-label="Screen shapes" className="shapes">
+              {SHAPES.map((s, i) => (
+                <RatioPreview
+                  key={s.name}
+                  ratio={s.name}
+                  selected={i === shape}
+                  boxes={small[i]!.boxes()}
+                  problem={problems[i]}
+                  note="Nothing off screen"
+                  onClick={() => setShape(i)}
+                />
+              ))}
+            </section>
+          )}
+        </main>
+
+        <aside aria-label={file ? 'File' : 'Details'} className={`hk-panel side ${file ? 'files' : ''}`}>
+          {file && (
+            <FileView
+              source={file}
+              version={version}
+              onOpen={(path) => setFile({ file: path, line: 1 })}
+              onChange={change}
+              onClose={() => setFile(null)}
+            />
+          )}
+          {scene && !file && (
+            <Details
+              scene={scene}
+              choice={choice}
+              onSelect={setSelected}
+              onOpenFile={setFile}
+              onChange={change}
+              onPicture={changePicture}
+              onAddPicture={addPicture}
+              onAddWords={(e) =>
+                setAsking({ what: 'words', of: e, group: scene.groupOf(e).name })
+              }
+              onFont={(e) =>
+                e.text && setAsking({ what: 'font', id: e.id, words: e.text.words, family: e.text.family })
+              }
+              custom={hud.folder !== null}
+              advanced={advanced}
+              onAdvanced={setAdvanced}
+            />
+          )}
+        </aside>
+      </div>
+
+      {editor.error ? (
+        <div className="toast" role="alert">
+          <Notice kind="error" title="That didn’t work">
+            {editor.error}{' '}
+            <Button kind="link" onClick={() => setError(null)}>
+              Close
+            </Button>
+          </Notice>
+        </div>
+      ) : (
+        toast && <div className="toast">{toast}</div>
+      )}
+
+      {asking?.what === 'words' && (
+        <AskWords
+          group={asking.group}
+          onWords={(words) => {
+            add(asking.of, spotIn(asking.of, 100, 24), words, null);
+            setAsking(null);
+          }}
+          onCancel={() => setAsking(null)}
+        />
+      )}
+      {asking?.what === 'font' && (
+        <FontPicker
+          words={asking.words}
+          family={asking.family}
+          known={hud.fonts}
+          onPick={(family, everywhere) => void change({ do: 'font', id: asking.id, family, everywhere })}
+          onClose={() => setAsking(null)}
+        />
+      )}
+      {asking?.what === 'name' && (
+        <AskName
+          error={asking.error}
+          onName={(name) => save(asking.then, name)}
+          onCancel={() => setAsking(null)}
+        />
+      )}
+      {asking?.what === 'conflict' && (
+        <Ask
+          careful
+          title="Someone else changed this"
+          action="Save mine anyway"
+          onAction={() => save(asking.then, null, true)}
+          onCancel={() => setAsking(null)}
+        >
+          <p>Another program changed {asking.files.join(', ')} since you opened this HUD.</p>
+          <p className="muted">
+            Saving replaces those changes with yours. To keep them, cancel, go back to the start and open the HUD again.
+          </p>
+        </Ask>
+      )}
+      {asking?.what === 'leave' && (
+        <Ask
+          title="Save your changes?"
+          action="Save"
+          onAction={() => save(asking.then)}
+          other={{ label: 'Don’t save', onClick: asking.then }}
+          cancel="Keep editing"
+          onCancel={() => setAsking(null)}
+        >
+          <p>{hud.folder ? `${hud.name} has changes that aren’t saved.` : 'Your new HUD isn’t saved yet.'}</p>
+        </Ask>
+      )}
+      {asking?.what === 'switch' && (
+        <Ask
+          title="Use this HUD?"
+          action="Use this HUD"
+          onAction={putInGame}
+          onCancel={() => setAsking(null)}
+        >
+          <p>TF2 uses one HUD at a time, so {list(asking.rivals)} will be turned off.</p>
+          <p className="muted">
+            Nothing is deleted. To switch back, open it from the start screen and choose Try it in TF2. Close TF2 first
+            if it&rsquo;s open.
+          </p>
+        </Ask>
+      )}
+      {asking?.what === 'ready' && (
+        <Ask
+          title="It’s in TF2"
+          action="Start TF2"
+          onAction={() =>
+            api.startGame().then(
+              () => setAsking(null),
+              (e) => {
+                setAsking(null);
+                setError(api.explain(e));
+              },
+            )
+          }
+          cancel="Close"
+          onCancel={() => setAsking(null)}
+        >
+          {unseen && (
+            <p className="unseen">
+              {unseen}. To change what you see in the game, {compact ? 'untick' : 'tick'} Compact and edit that layout,
+              or turn the minimal HUD {compact ? 'on' : 'off'} in TF2&rsquo;s advanced options.
+            </p>
+          )}
+          {asking.restart ? (
+            <p>If TF2 is already open, close it and start it again. It only notices this kind of change when it starts.</p>
+          ) : (
+            <>
+              <p>If TF2 is already open, type this in its console to see your changes:</p>
+              <p className="hk-well code command">hud_reloadscheme</p>
+            </>
+          )}
+        </Ask>
+      )}
+    </div>
+  );
+}
+
+/** “A”, “A and B”, or “A, B and C”. */
+const list = (names: string[]) =>
+  names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;

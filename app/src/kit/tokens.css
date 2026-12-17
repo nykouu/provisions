@@ -1,0 +1,14 @@
+/* Copied from the Provisions design system. TF2's own fonts are read from the
+   player's copy of the game when the app starts. */
+@font-face{font-family:'Grandstander';src:url('../assets/Grandstander-800.woff2');font-weight:800;font-display:swap}
+:root{--bg:#2a2725;--panel-top:#38332d;--panel:#2d2a24;--panel-bottom:#221e1a;--well:#1d1a18;--plate:#6b6055;--plate-hover:#5c5248;--rail:#84756b;--rail-light:#a89b8c;--tan-100:#f0e6cf;--tan-200:#d0c6ae;--tan-300:#b8ae92;--tan-400:#9e9073;--tan-500:#8a7955;--cream:#fbeccb;--text:#ece4cc;--text-muted:#b5a98f;--ink:#2a2725;--ink-soft:#5a5044;--orange:#b25216;--orange-light:#d87a38;--orange-dark:#8c3f10;--on-orange:#ffffff;--red:#924738;--red-dark:#7a392c;--select:#ffe14d;--guide:#62e0f5;--snap:#ff6fb0;--ok:#a9c46c;--warn:#f5a862;--error:#f08a76;--team-red:#9c3d36;--team-blu:#3d6580;--scene:#7b8c8b;--space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-5:24px;--space-6:40px;--radius-sm:3px;--radius-md:5px;--radius-tab:14px;--font-display:"TF2 Build", Grandstander, sans-serif;--font-name:"TF2 Secondary", Verdana, "DejaVu Sans", sans-serif;--font-body:Verdana, "DejaVu Sans", Geneva, sans-serif;--font-code:ui-monospace, Consolas, "DejaVu Sans Mono", monospace;}
+.sign-xl{font:800 40px/1.05 var(--font-display)}
+.sign-lg{font:800 24px/1.1 var(--font-display)}
+.sign-md{font:800 18px/1.1 var(--font-display)}
+.sign-sm{font:800 16px/1.1 var(--font-display)}
+.label{font:800 14px/1.2 var(--font-display)}
+.name{font:400 16px/1.25 var(--font-name)}
+.body{font:400 13px/1.45 var(--font-body)}
+.body-strong{font:700 13px/1.45 var(--font-body)}
+.small{font:400 12px/1.35 var(--font-body)}
+.code{font:400 13px/1.45 var(--font-code)}

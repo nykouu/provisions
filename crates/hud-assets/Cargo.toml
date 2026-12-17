@@ -1,0 +1,10 @@
+[package]
+name = "hud-assets"
+description = "Finds and reads TF2's own files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

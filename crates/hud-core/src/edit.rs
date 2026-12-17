@@ -1,0 +1,1009 @@
+//! Changes a HUD: moving things, resizing them, and so on.
+//!
+//! Each change works out which values have to be different, then edits only
+//! those values in the HUD's own files. A file that the HUD leaves to the game
+//! is copied into the HUD first, and one that's shared through `#base` is left
+//! alone: the new value goes in the file that uses it.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
+
+use hud_kv::{Document, EditError, NodeId};
+use hud_layout::merge::{Files, NotFound};
+use hud_layout::units::{self, Space};
+use hud_layout::{PanelId, Rect, Scene};
+use serde::{Deserialize, Serialize};
+
+use crate::assets::{AssetError, FontFile};
+use crate::hud::{can_edit, Encoding};
+use crate::scheme;
+use crate::view::{self, Request};
+use crate::{Hud, Picture};
+
+/// A change to make.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "do", rename_all = "kebab-case")]
+pub enum Change {
+    /// Moves or resizes something, along with everything inside it.
+    Place {
+        /// Which element.
+        id: String,
+        /// An area in pixels: left, top, width and height.
+        from: [f64; 4],
+        /// Where that area should end up.
+        to: [f64; 4],
+        /// Whether the letters grow and shrink too.
+        letters: bool,
+    },
+    /// Measures something from another part of the screen, without moving it.
+    Anchor {
+        /// Which element.
+        id: String,
+        /// 0 for left, 1 for the middle, 2 for right.
+        across: u8,
+        /// 0 for top, 1 for the middle, 2 for the bottom.
+        down: u8,
+    },
+    /// Makes an element's letters this many pixels tall.
+    Letters {
+        /// Which element.
+        id: String,
+        /// Height of a line.
+        pixels: f64,
+    },
+    /// Writes one value as it is.
+    Set {
+        /// Which element.
+        id: String,
+        /// The value's name.
+        key: String,
+        /// The new value.
+        value: String,
+    },
+    /// Shows another picture. It's shaped to fit, not stretched.
+    Picture {
+        /// Which element.
+        id: String,
+        /// What to call it.
+        name: String,
+        /// The picture, which the app reads from wherever it is.
+        #[serde(skip)]
+        picture: Option<Picture>,
+    },
+    /// Adds something to a group.
+    Add {
+        /// An element of the group that it should move with.
+        id: String,
+        /// Where it goes, in pixels: left, top, width and height.
+        area: [f64; 4],
+        /// What it says. Empty if it's a picture.
+        #[serde(default)]
+        words: String,
+        /// What to call it, if it's a picture.
+        #[serde(default)]
+        name: String,
+        /// The picture itself.
+        #[serde(skip)]
+        picture: Option<Picture>,
+    },
+    /// Takes out something that the HUD added.
+    Remove {
+        /// Which element.
+        id: String,
+    },
+    /// Writes an element's letters in another typeface.
+    Font {
+        /// Which element.
+        id: String,
+        /// The typeface.
+        family: String,
+        /// Whether to change everything that uses the same font.
+        everywhere: bool,
+        /// The typeface's file, if it isn't the game's or the HUD's already.
+        #[serde(skip)]
+        file: Option<FontFile>,
+    },
+    /// Replaces the text of a whole file.
+    File {
+        /// Its path in the HUD.
+        path: String,
+        /// Everything it should say.
+        text: String,
+    },
+    /// Puts something back as it was when the HUD was opened.
+    Reset {
+        /// Which element.
+        id: String,
+    },
+}
+
+/// Where the edits stand.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Status {
+    /// Whether there's anything to undo.
+    pub can_undo: bool,
+    /// Whether there's anything to redo.
+    pub can_redo: bool,
+    /// Whether anything isn't saved yet.
+    pub unsaved: bool,
+}
+
+/// Why a change wasn't made. Nothing has been changed.
+#[derive(Debug)]
+pub enum ChangeError {
+    /// The screen's layout is missing.
+    Missing(NotFound),
+    /// There's no such element at this screen size.
+    Gone,
+    /// The game decides this in its own code.
+    Locked,
+    /// A file can't take the change.
+    File(String, EditError),
+    /// The new picture or font can't be used.
+    Asset(AssetError),
+    /// It comes with the game, so the game needs it.
+    NotAdded,
+    /// The game fills this whole group in, so nothing else would show.
+    NoRoom,
+    /// It isn't a text file of a HUD.
+    NotAHudFile(String),
+}
+
+impl fmt::Display for ChangeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing(error) => write!(f, "The HUD can't be read: {error}."),
+            Self::Gone => f.write_str("That isn't on this screen any more."),
+            Self::Locked => f.write_str("TF2 decides this, so a HUD can't change it."),
+            Self::Asset(error) => error.fmt(f),
+            Self::NotAdded => f.write_str(
+                "This comes with TF2, so it can't be taken out. Only things you added can.",
+            ),
+            Self::NoRoom => {
+                f.write_str("TF2 fills this in by itself. Choose something else to add it to.")
+            }
+            Self::NotAHudFile(path) => write!(f, "{path} isn't a file that a HUD can change."),
+            Self::File(file, error) => write!(f, "{file} can't be changed: {error}."),
+        }
+    }
+}
+
+impl std::error::Error for ChangeError {}
+
+/// One value that should be different.
+struct Set {
+    panel: PanelId,
+    key: &'static str,
+    value: String,
+}
+
+impl Hud {
+    /// Makes a change to a screen. Changes in a row with the same label that
+    /// isn't empty are undone together.
+    pub fn change(
+        &mut self,
+        request: Request,
+        change: &Change,
+        label: &str,
+    ) -> Result<Status, ChangeError> {
+        let result = self.make(request, change);
+        match result {
+            Ok(()) => self.edits.finish(label),
+            Err(_) => self.edits.abandon(),
+        }
+        self.forget_scheme();
+        result.map(|()| self.status())
+    }
+
+    /// Takes back the last change.
+    pub fn undo(&mut self) -> Status {
+        self.edits.undo();
+        self.forget_scheme();
+        self.status()
+    }
+
+    /// Makes the last undone change again.
+    pub fn redo(&mut self) -> Status {
+        self.edits.redo();
+        self.forget_scheme();
+        self.status()
+    }
+
+    /// Where the edits stand.
+    pub fn status(&self) -> Status {
+        Status {
+            can_undo: self.edits.can_undo(),
+            can_redo: self.edits.can_redo(),
+            unsaved: self.edits.unsaved().next().is_some(),
+        }
+    }
+
+    fn make(&mut self, request: Request, change: &Change) -> Result<(), ChangeError> {
+        if let Change::File { path, text } = change {
+            if !can_edit(path) || path.chars().any(char::is_uppercase) {
+                return Err(ChangeError::NotAHudFile(path.clone()));
+            }
+            let encoding = self
+                .read(path)
+                .map_or(Encoding::Utf8, |bytes| Encoding::of(&bytes).0);
+            self.put(path, Some(encoding.write(text)));
+            return Ok(());
+        }
+        let scene = view::scene(self, request).map_err(ChangeError::Missing)?;
+        let ids = view::ids(&scene);
+        let find = |wanted: &str| {
+            let found = ids.iter().find(|(_, id)| *id == wanted);
+            found.map(|(&panel, _)| panel).ok_or(ChangeError::Gone)
+        };
+        let edit = Edit {
+            scene: &scene,
+            compact: request.compact,
+        };
+        match change {
+            Change::Place {
+                id,
+                from,
+                to,
+                letters,
+            } => {
+                let panel = find(id)?;
+                if scene.panel(panel).blocks.is_empty() || scene.panel(panel).fixed {
+                    return Err(ChangeError::Locked);
+                }
+                let map = Map::new(*from, *to);
+                let mut sets = edit.place(panel, &map);
+                if *letters && map.grows() {
+                    sets.extend(edit.scale_letters(self, &edit.inside(panel), map.down)?);
+                }
+                edit.write(self, &sets)
+            }
+            Change::Anchor { id, across, down } => {
+                let panel = find(id)?;
+                // Some groups are a see-through sheet over the whole screen.
+                // It's what's on it that needs to stick somewhere.
+                let mut sets = Vec::new();
+                if edit.is_sheet(panel) {
+                    for (id, inner) in scene.panels() {
+                        if inner.parent == Some(panel) && scene.visible_rect(id).is_some() {
+                            sets.extend(edit.anchor(id, *across, *down).unwrap_or_default());
+                        }
+                    }
+                } else {
+                    sets = edit.anchor(panel, *across, *down)?;
+                }
+                edit.write(self, &sets)
+            }
+            Change::Letters { id, pixels } => {
+                let panel = find(id)?;
+                let font = edit.font(self, panel).ok_or(ChangeError::Locked)?;
+                let factor = pixels / f64::from(font.max(1));
+                let sets = edit.scale_letters(self, &[panel], factor)?;
+                if sets.is_empty() {
+                    return Err(ChangeError::Locked);
+                }
+                edit.write(self, &sets)
+            }
+            Change::File { .. } => Ok(()),
+            Change::Picture { id, name, picture } => {
+                let panel = find(id)?;
+                let rect = scene.panel(panel).rect;
+                let shape = f64::from(rect.width.max(1)) / f64::from(rect.height.max(1));
+                let name = add_picture(self, picture.as_ref(), name, shape)?;
+                // A picture in each team's colours takes over from `image`.
+                let mut keys = vec!["image"];
+                for key in ["teambg_1", "teambg_2", "teambg_3"] {
+                    if scene.panel(panel).setting(key).is_some() {
+                        keys.push(key);
+                    }
+                }
+                let mut sets: Vec<Set> = keys
+                    .into_iter()
+                    .map(|key| Set {
+                        panel,
+                        key,
+                        value: name.clone(),
+                    })
+                    .collect();
+                sets.push(Set {
+                    panel,
+                    key: "scaleImage",
+                    value: "1".to_owned(),
+                });
+                edit.write(self, &sets)
+            }
+            Change::Add {
+                id,
+                area,
+                words,
+                name,
+                picture,
+            } => {
+                let value = if words.is_empty() {
+                    let shape = area[2].max(1.0) / area[3].max(1.0);
+                    add_picture(self, picture.as_ref(), name, shape)?
+                } else {
+                    words.clone()
+                };
+                edit.add(self, find(id)?, *area, &value, words.is_empty())
+            }
+            Change::Remove { id } => {
+                let panel = find(id)?;
+                let files = |path: &str| self.game().read(path);
+                let default = view::scene(&files, request).map_err(ChangeError::Missing)?;
+                if view::ids(&default).values().any(|there| there == id) {
+                    return Err(ChangeError::NotAdded);
+                }
+                edit.remove(self, panel)
+            }
+            Change::Font {
+                id,
+                family,
+                everywhere,
+                file,
+            } => {
+                let panel = find(id)?;
+                let name = scene.panel(panel).setting("font").map(str::to_owned);
+                let name = name.ok_or(ChangeError::Locked)?;
+                let refuse = |error| ChangeError::File(scheme::FILE.to_owned(), error);
+                if let Some(file) = file {
+                    let path = self.add_font_file(file);
+                    scheme::add_family(self, &file.family, &path).map_err(refuse)?;
+                }
+                if *everywhere {
+                    return scheme::change_family(self, &name, family).map_err(refuse);
+                }
+                let value = scheme::font_in_family(self, &name, family).map_err(refuse)?;
+                edit.write(
+                    self,
+                    &[Set {
+                        panel,
+                        key: "font",
+                        value,
+                    }],
+                )
+            }
+            Change::Set { id, key, value } => {
+                let panel = find(id)?;
+                edit.write_one(self, panel, key, value)
+            }
+            Change::Reset { id } => {
+                let panel = find(id)?;
+                let first = |path: &str| self.read_first(path);
+                let old = view::scene(&first, request).map_err(ChangeError::Missing)?;
+                let old_ids: HashMap<String, PanelId> = view::ids(&old)
+                    .into_iter()
+                    .map(|(panel, id)| (id, panel))
+                    .collect();
+                let mut sets = Vec::new();
+                for panel in edit.inside(panel) {
+                    let Some(&was) = old_ids.get(&ids[&panel]) else {
+                        continue;
+                    };
+                    for key in [
+                        "xpos",
+                        "ypos",
+                        "wide",
+                        "tall",
+                        "font",
+                        "image",
+                        "teambg_1",
+                        "teambg_2",
+                        "teambg_3",
+                        "labelText",
+                        "visible",
+                    ] {
+                        let Some(value) = old.panel(was).setting(key) else {
+                            continue;
+                        };
+                        if scene.panel(panel).setting(key) != Some(value) {
+                            let value = value.to_owned();
+                            sets.push(Set { panel, key, value });
+                        }
+                    }
+                }
+                edit.write(self, &sets)
+            }
+        }
+    }
+
+    /// Reads a file as it was when the HUD was opened.
+    fn read_first(&self, path: &str) -> Option<Vec<u8>> {
+        match self.edits.first(path) {
+            Some(Some(bytes)) => Some(bytes.to_vec()),
+            Some(None) => self.game().read(path),
+            None => self.read(path),
+        }
+    }
+}
+
+fn add_picture(
+    hud: &mut Hud,
+    picture: Option<&Picture>,
+    name: &str,
+    shape: f64,
+) -> Result<String, ChangeError> {
+    let picture = picture.ok_or(ChangeError::Asset(AssetError::NotAPicture))?;
+    hud.add_picture(picture, name, shape)
+        .map_err(ChangeError::Asset)
+}
+
+/// Turns points in one area into points in another.
+struct Map {
+    from: [f64; 2],
+    to: [f64; 2],
+    across: f64,
+    down: f64,
+}
+
+impl Map {
+    fn new(from: [f64; 4], to: [f64; 4]) -> Self {
+        let grow = |from: f64, to: f64| {
+            let factor = to / from;
+            if from >= 1.0 && to >= 1.0 && factor.is_finite() {
+                factor
+            } else {
+                1.0
+            }
+        };
+        Self {
+            from: [from[0], from[1]],
+            to: [to[0], to[1]],
+            across: grow(from[2], to[2]),
+            down: grow(from[3], to[3]),
+        }
+    }
+
+    fn grows(&self) -> bool {
+        (self.across - 1.0).abs() > 1e-6 || (self.down - 1.0).abs() > 1e-6
+    }
+
+    fn apply(&self, rect: Rect) -> Rect {
+        let x = self.to[0] + (f64::from(rect.x) - self.from[0]) * self.across;
+        let y = self.to[1] + (f64::from(rect.y) - self.from[1]) * self.down;
+        Rect {
+            x: x.round() as i32,
+            y: y.round() as i32,
+            width: (f64::from(rect.width) * self.across).round() as i32,
+            height: (f64::from(rect.height) * self.down).round() as i32,
+        }
+    }
+}
+
+struct Edit<'a> {
+    scene: &'a Scene,
+    compact: bool,
+}
+
+impl Edit<'_> {
+    /// A panel and everything inside it, outermost first.
+    fn inside(&self, host: PanelId) -> Vec<PanelId> {
+        let mut found = vec![host];
+        for (id, panel) in self.scene.panels() {
+            if panel.parent.is_some_and(|parent| found.contains(&parent)) {
+                found.push(id);
+            }
+        }
+        found
+    }
+
+    /// Whether a panel covers the screen and is only there to hold others.
+    fn is_sheet(&self, id: PanelId) -> bool {
+        let screen = self.scene.panel(Scene::ROOT).rect;
+        let rect = self.scene.panel(id).rect;
+        rect.width >= screen.width
+            && rect.height >= screen.height * 9 / 10
+            && self.scene.panels().any(|(_, p)| p.parent == Some(id))
+    }
+
+    fn place(&self, host: PanelId, map: &Map) -> Vec<Set> {
+        let scene = self.scene;
+        let scale = scene.scale();
+        if !map.grows() {
+            // Everything inside comes along by itself.
+            let old = scene.screen_rect(host);
+            let new = map.apply(old);
+            return self.shift(host, new.x - old.x, new.y - old.y);
+        }
+
+        let mut sets = Vec::new();
+        // Where each panel ends up, for the ones inside it.
+        let mut placed: HashMap<PanelId, Rect> = HashMap::new();
+        for id in self.inside(host) {
+            let panel = scene.panel(id);
+            let old = scene.screen_rect(id);
+            let parent_old = panel.parent.map_or(old, |p| scene.screen_rect(p));
+            let parent = panel
+                .parent
+                .and_then(|p| placed.get(&p).copied())
+                .unwrap_or(parent_old);
+            let along = Rect {
+                x: old.x - parent_old.x + parent.x,
+                y: old.y - parent_old.y + parent.y,
+                ..old
+            };
+            // Leave things that are parked off screen.
+            let screen = scene.panel(Scene::ROOT).rect;
+            let parked = old.overlap(screen).is_none();
+            if panel.blocks.is_empty() || parked || self.is_sheet(id) {
+                placed.insert(id, along);
+                continue;
+            }
+
+            let goal = map.apply(old);
+            let space = scene.space(id);
+            let mut new = along;
+            for (key, other, now, wanted, room) in [
+                ("wide", "tall", old.width, goal.width, space.width),
+                ("tall", "wide", old.height, goal.height, space.height),
+            ] {
+                let text = panel.setting(key).unwrap_or_default();
+                // One side can be a multiple of the other, which still works
+                // if both change alike.
+                let follows = text.starts_with(['o', 'O'])
+                    && panel.setting(other).is_some()
+                    && (map.across - map.down).abs() < 0.01;
+                let size = if follows || now == wanted {
+                    wanted
+                } else {
+                    let value = units::size_to(text, wanted, room, scale);
+                    let fits = match value.strip_prefix('f') {
+                        Some(less) => room - scale.to_pixels(units::whole(less)),
+                        None => scale.to_pixels(units::whole(&value)),
+                    };
+                    sets.push(Set {
+                        panel: id,
+                        key,
+                        value,
+                    });
+                    fits
+                };
+                if key == "wide" {
+                    new.width = size;
+                } else {
+                    new.height = size;
+                }
+            }
+
+            // A pinned panel follows its neighbour, so only the gap can change.
+            // The one being resized also has to make up for the corner it's
+            // held by.
+            let gaps = scene.pinned_to(id).map(|pinned| {
+                let (across, down) = (
+                    f64::from(panel.rect.x) * map.across,
+                    f64::from(panel.rect.y) * map.down,
+                );
+                if id != host {
+                    return (across.round() as i32, down.round() as i32);
+                }
+                let before = pinned.corner.on_own(old.width, old.height);
+                let after = pinned.corner.on_own(new.width, new.height);
+                let (x_way, y_way) = pinned.direction;
+                (
+                    panel.rect.x + (goal.x - old.x + after.0 - before.0) * x_way,
+                    panel.rect.y + (goal.y - old.y + after.1 - before.1) * y_way,
+                )
+            });
+            for (key, gap, parent_at, wanted, size, room) in [
+                (
+                    "xpos",
+                    gaps.map(|g| g.0),
+                    parent.x,
+                    goal.x,
+                    new.width,
+                    space.width,
+                ),
+                (
+                    "ypos",
+                    gaps.map(|g| g.1),
+                    parent.y,
+                    goal.y,
+                    new.height,
+                    space.height,
+                ),
+            ] {
+                let target = gap.unwrap_or(wanted - parent_at);
+                let text = panel.setting(key).unwrap_or_default();
+                let value = units::move_to(text, target, size, room, scale);
+                let at = parent_at + units::position(&value, size, room, scale);
+                if value != text {
+                    sets.push(Set {
+                        panel: id,
+                        key,
+                        value,
+                    });
+                }
+                if key == "xpos" {
+                    new.x = at;
+                } else {
+                    new.y = at;
+                }
+            }
+            placed.insert(id, new);
+        }
+        sets
+    }
+
+    /// Moves one panel by some pixels.
+    fn shift(&self, id: PanelId, right: i32, down: i32) -> Vec<Set> {
+        let panel = self.scene.panel(id);
+        let (x_way, y_way) = self.scene.pinned_to(id).map_or((1, 1), |p| p.direction);
+        let Space { width, height } = self.scene.space(id);
+        let scale = self.scene.scale();
+        let rect = panel.rect;
+        let mut sets = Vec::new();
+        for (key, by, at, size, room) in [
+            ("xpos", right * x_way, rect.x, rect.width, width),
+            ("ypos", down * y_way, rect.y, rect.height, height),
+        ] {
+            if by != 0 {
+                let text = panel.setting(key).unwrap_or_default();
+                let value = units::move_to(text, at + by, size, room, scale);
+                sets.push(Set {
+                    panel: id,
+                    key,
+                    value,
+                });
+            }
+        }
+        sets
+    }
+
+    fn anchor(&self, id: PanelId, across: u8, down: u8) -> Result<Vec<Set>, ChangeError> {
+        let panel = self.scene.panel(id);
+        if panel.blocks.is_empty() || panel.fixed || self.scene.pinned_to(id).is_some() {
+            return Err(ChangeError::Locked);
+        }
+        let Space { width, height } = self.scene.space(id);
+        let rect = panel.rect;
+        let text = |side: u8, at, size, room| {
+            let start = ["0", "c0", "r0"][usize::from(side.min(2))];
+            units::move_to(start, at, size, room, self.scene.scale())
+        };
+        Ok(vec![
+            Set {
+                panel: id,
+                key: "xpos",
+                value: text(across, rect.x, rect.width, width),
+            },
+            Set {
+                panel: id,
+                key: "ypos",
+                value: text(down, rect.y, rect.height, height),
+            },
+        ])
+    }
+
+    /// Adds a picture or some words to the group that a panel is in.
+    fn add(
+        &self,
+        hud: &mut Hud,
+        near: PanelId,
+        area: [f64; 4],
+        value: &str,
+        is_picture: bool,
+    ) -> Result<(), ChangeError> {
+        // The group is whatever has a file that lists what's in it.
+        let scene = self.scene;
+        let mut host = near;
+        let layout = loop {
+            let of_file = scene.panels().find_map(|(_, p)| {
+                let block = p.blocks.iter().find(|b| b.inside.is_none())?;
+                let mine = p.parent == Some(host) && p.control.is_some();
+                mine.then_some(block.layout)
+            });
+            if host == Scene::ROOT {
+                return Err(ChangeError::NoRoom);
+            }
+            match of_file {
+                Some(layout) => break layout,
+                None => host = scene.panel(host).parent.ok_or(ChangeError::NoRoom)?,
+            }
+        };
+        let path = scene.layouts()[layout].files[0].clone();
+        let refuse = |error| ChangeError::File(path.clone(), error);
+        let base = if is_picture { "MyPicture" } else { "MyWords" };
+        let name = (1..)
+            .map(|number| format!("{base}{number}"))
+            .find(|name| scene.child(host, name).is_none())
+            .unwrap_or_default();
+        let rect = scene.screen_rect(host);
+        let scale = scene.scale();
+        let [x, y, width, height] = area.map(|n| n.round().clamp(-32_768.0, 32_767.0) as i32);
+        let units = |pixels: i32| scale.to_units(pixels).to_string();
+        // On top of whatever else is there.
+        let top = scene
+            .panels()
+            .filter(|(_, p)| p.parent == Some(host))
+            .map(|(_, p)| p.z)
+            .max()
+            .unwrap_or(0);
+        let place = [units(x - rect.x), units(y - rect.y), (top + 1).to_string()];
+        let size = [units(width.max(4)), units(height.max(4))];
+        let mut values = vec![
+            (
+                "ControlName",
+                if is_picture { "ImagePanel" } else { "CExLabel" },
+            ),
+            ("fieldName", &name),
+            ("xpos", &place[0]),
+            ("ypos", &place[1]),
+            ("zpos", &place[2]),
+            ("wide", &size[0]),
+            ("tall", &size[1]),
+            ("visible", "1"),
+            ("enabled", "1"),
+        ];
+        if is_picture {
+            values.extend([("image", value), ("scaleImage", "1")]);
+        } else {
+            values.extend([
+                ("labelText", value),
+                ("font", "HudFontMediumSmall"),
+                ("fgcolor", "TanLight"),
+                ("textAlignment", "center"),
+            ]);
+        }
+        let bytes = hud.read(&path).ok_or(ChangeError::Gone)?;
+        let mut doc = Document::parse(bytes);
+        let root = doc.first_root_or_add(&path).map_err(refuse)?;
+        let block = doc.add_block(root, &name).map_err(refuse)?;
+        for (key, value) in values {
+            doc.add_value(block, key, value).map_err(refuse)?;
+        }
+        hud.put(&path, Some(doc.to_bytes()));
+        Ok(())
+    }
+
+    /// Takes a panel out of every file of the HUD that describes it.
+    fn remove(&self, hud: &mut Hud, id: PanelId) -> Result<(), ChangeError> {
+        let mut by_file: BTreeMap<&str, Vec<NodeId>> = BTreeMap::new();
+        for block in &self.scene.panel(id).blocks {
+            let file = &self.scene.layouts()[block.layout].files[block.origin.file];
+            let list = by_file.entry(file).or_default();
+            // The same file can be read for more than one panel.
+            if !list.contains(&block.origin.node) {
+                list.push(block.origin.node);
+            }
+        }
+        for (path, mut nodes) in by_file {
+            let refuse = |error| ChangeError::File(path.to_owned(), error);
+            let mut doc = Document::parse(hud.read(path).ok_or(ChangeError::Gone)?);
+            // From the end, so the rest keep their ids.
+            nodes.sort_unstable_by_key(|&node| Reverse(node));
+            for node in nodes {
+                doc.remove(node).map_err(refuse)?;
+            }
+            hud.put(path, Some(doc.to_bytes()));
+        }
+        Ok(())
+    }
+
+    /// How tall a panel's letters are, in pixels.
+    fn font(&self, hud: &Hud, id: PanelId) -> Option<i32> {
+        let name = self.scene.panel(id).setting("font")?;
+        let height = self.scene.panel(Scene::ROOT).rect.height;
+        Some(hud.scheme().font(name, height)?.pixels)
+    }
+
+    /// Gives panels fonts of another size, making the ones that don't exist.
+    /// The fonts are added right away, but the panels still have to be told.
+    fn scale_letters(
+        &self,
+        hud: &mut Hud,
+        panels: &[PanelId],
+        factor: f64,
+    ) -> Result<Vec<Set>, ChangeError> {
+        let height = self.scene.panel(Scene::ROOT).rect.height;
+        let mut found = Vec::new();
+        let mut wanted = Vec::new();
+        for &id in panels {
+            let panel = self.scene.panel(id);
+            let font = panel.setting("font").zip(self.font(hud, id));
+            let Some((name, pixels)) = font.filter(|_| !panel.blocks.is_empty()) else {
+                continue;
+            };
+            let units = f64::from(pixels) * factor * 480.0 / f64::from(height);
+            found.push(id);
+            wanted.push((name, units.round().clamp(1.0, 400.0) as i32));
+        }
+        let names = scheme::fonts_in_sizes(hud, &wanted)
+            .map_err(|error| ChangeError::File(scheme::FILE.to_owned(), error))?;
+        let sets = found.into_iter().zip(names);
+        Ok(sets
+            .map(|(panel, value)| Set {
+                panel,
+                key: "font",
+                value,
+            })
+            .collect())
+    }
+
+    fn write(&self, hud: &mut Hud, sets: &[Set]) -> Result<(), ChangeError> {
+        // A whole file at a time, because adding to one moves the ids that the
+        // scene knows.
+        let mut by_layout: BTreeMap<usize, Vec<(PanelId, &str, &str)>> = BTreeMap::new();
+        for set in sets {
+            let layout = self.layout_for(set.panel, set.key)?;
+            let list = by_layout.entry(layout).or_default();
+            list.push((set.panel, set.key, &set.value));
+        }
+        let mut written = BTreeSet::new();
+        for (layout, sets) in by_layout {
+            // Some panels read the same file, such as the two carts in Payload
+            // Race. They change together, so once is enough, and doing it twice
+            // would use places that have moved.
+            if written.insert(&self.scene.layouts()[layout].files[0]) {
+                self.write_file(hud, layout, &sets)?;
+            }
+        }
+        // Sizes that were only passed through on the way to this one.
+        let replaced = sets
+            .iter()
+            .filter(|s| s.key == "font")
+            .filter_map(|s| self.scene.panel(s.panel).setting("font"))
+            .collect();
+        scheme::forget_unused(hud, &replaced)
+            .map_err(|error| ChangeError::File(scheme::FILE.to_owned(), error))
+    }
+
+    fn write_one(
+        &self,
+        hud: &mut Hud,
+        panel: PanelId,
+        key: &str,
+        value: &str,
+    ) -> Result<(), ChangeError> {
+        let layout = self.layout_for(panel, key)?;
+        self.write_file(hud, layout, &[(panel, key, value)])
+    }
+
+    /// The layout whose file decides a value.
+    fn layout_for(&self, panel: PanelId, key: &str) -> Result<usize, ChangeError> {
+        let panel = self.scene.panel(panel);
+        panel
+            .settings
+            .iter()
+            .find(|s| s.key.eq_ignore_ascii_case(key))
+            .map(|s| s.layout)
+            .or(panel.blocks.last().map(|b| b.layout))
+            .ok_or(ChangeError::Locked)
+    }
+
+    fn write_file(
+        &self,
+        hud: &mut Hud,
+        layout: usize,
+        sets: &[(PanelId, &str, &str)],
+    ) -> Result<(), ChangeError> {
+        let files = &self.scene.layouts()[layout].files;
+        let path = files[0].clone();
+        let refuse = |error| ChangeError::File(path.clone(), error);
+        let bytes = hud.read(&path).ok_or(ChangeError::Gone)?;
+        let mut doc = Document::parse(bytes);
+        // Some HUDs have files that do nothing but point to others.
+        doc.first_root_or_add(&path).map_err(refuse)?;
+
+        // Changing a value keeps every id, so those go first. Additions work
+        // backwards from the end of the file, where they can't move the ids
+        // that are still to come.
+        let mut additions: BTreeMap<Reverse<NodeId>, Vec<Addition>> = BTreeMap::new();
+        for &(panel, key, value) in sets {
+            let found = self
+                .scene
+                .panel(panel)
+                .settings
+                .iter()
+                .rfind(|s| s.layout == layout && s.key.eq_ignore_ascii_case(key));
+            let mut condition = None;
+            let mut name = key.to_owned();
+            if let Some(setting) = found {
+                let file = setting.origin.file;
+                let shared;
+                let source = if file == 0 {
+                    &doc
+                } else {
+                    let bytes = hud.read(&files[file]).ok_or(ChangeError::Gone)?;
+                    shared = Document::parse(bytes);
+                    &shared
+                };
+                let node = setting.origin.node;
+                let written = source.key(node).to_ascii_lowercase();
+                // Blocks like `if_wider` have the last word, so stay inside.
+                condition = source
+                    .parent(node)
+                    .map(|parent| source.key(parent).into_owned())
+                    .filter(|name| name.to_ascii_lowercase().starts_with("if_"));
+                let for_compact = written.ends_with(COMPACT);
+                if file == 0 && (!self.compact || for_compact || condition.is_some()) {
+                    doc.set_value(node, value).map_err(refuse)?;
+                    continue;
+                }
+                name = source.key(node).into_owned();
+            }
+            // Compact mode gets its own value, so the normal one stays.
+            if self.compact && condition.is_none() && !name.to_ascii_lowercase().ends_with(COMPACT)
+            {
+                name.push_str(COMPACT);
+            }
+            let (block, mut path) = self.block_in(&doc, panel, layout)?;
+            path.extend(condition);
+            additions.entry(Reverse(block)).or_default().push(Addition {
+                path,
+                name,
+                value: value.to_owned(),
+            });
+        }
+        for (Reverse(block), list) in additions {
+            for addition in list {
+                let mut at = block;
+                for name in &addition.path {
+                    at = match doc.child(at, name) {
+                        Some(existing) => existing,
+                        None => doc.add_block(at, name).map_err(refuse)?,
+                    };
+                }
+                let existing = doc
+                    .child(at, &addition.name)
+                    .filter(|&id| doc.condition(id).is_none() && !doc.is_block(id));
+                match existing {
+                    Some(id) => doc.set_value(id, &addition.value).map_err(refuse)?,
+                    None => {
+                        doc.add_value(at, &addition.name, &addition.value)
+                            .map_err(refuse)?;
+                        if let Some(usual) = addition.name.strip_suffix(COMPACT) {
+                            // Some of TF2's files say the same thing twice. The
+                            // compact value only replaces the first, and then
+                            // the second one would win.
+                            while let Some(twin) = second(&doc, at, usual) {
+                                doc.remove(twin).map_err(refuse)?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        hud.put(&path, Some(doc.to_bytes()));
+        Ok(())
+    }
+
+    /// The block for a panel in a layout's own file, or the nearest one around
+    /// it and the names still to add.
+    fn block_in(
+        &self,
+        doc: &Document,
+        panel: PanelId,
+        layout: usize,
+    ) -> Result<(NodeId, Vec<String>), ChangeError> {
+        let blocks = &self.scene.panel(panel).blocks;
+        let here = || blocks.iter().filter(|b| b.layout == layout);
+        if let Some(block) = here().rfind(|b| b.origin.file == 0) {
+            return Ok((block.origin.node, Vec::new()));
+        }
+        let block = here().next_back().ok_or(ChangeError::Locked)?;
+        let (around, mut path) = match block.inside {
+            Some(outer) => self.block_in(doc, outer, layout)?,
+            None => (doc.roots().next().ok_or(ChangeError::Gone)?, Vec::new()),
+        };
+        path.push(block.name.clone());
+        Ok((around, path))
+    }
+}
+
+/// A value that's written a second time in the same block, which the game
+/// ignores.
+fn second(doc: &Document, block: NodeId, key: &str) -> Option<NodeId> {
+    doc.children(block)
+        .filter(|&id| !doc.is_block(id) && doc.condition(id).is_none())
+        .filter(|&id| doc.key(id).eq_ignore_ascii_case(key))
+        .nth(1)
+}
+
+const COMPACT: &str = "_minmode";
+
+/// A value to add to a block, inside some blocks that may not exist yet.
+struct Addition {
+    path: Vec<String>,
+    name: String,
+    value: String,
+}

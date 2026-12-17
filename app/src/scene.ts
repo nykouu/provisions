@@ -1,0 +1,280 @@
+// Works out what can be seen, clicked and said about a screen. No drawing.
+import type { Area, Element, View } from './api';
+import type { Anchor } from './kit/kit';
+
+/** What the person has switched on or off, by element id. */
+export type Eyes = Readonly<Record<string, boolean>>;
+
+export class Scene {
+  readonly byId: ReadonlyMap<string, Element>;
+  private readonly children = new Map<string, Element[]>();
+
+  constructor(
+    readonly view: View,
+    /** The size of the screen, in the same pixels as the areas. */
+    private readonly width: number,
+    private readonly height: number,
+    private readonly eyes: Eyes = {},
+  ) {
+    this.byId = new Map(view.elements.map((e) => [e.id, e]));
+    for (const e of view.elements) {
+      if (!e.parent) continue;
+      const list = this.children.get(e.parent);
+      if (list) list.push(e);
+      else this.children.set(e.parent, [e]);
+    }
+  }
+
+  parts(id: string): readonly Element[] {
+    return this.children.get(id) ?? [];
+  }
+
+  /** Whether it's switched on, whatever it's inside. */
+  isOn(e: Element): boolean {
+    return this.eyes[e.id] ?? e.shown;
+  }
+
+  /** Whether it can be seen: it and everything around it is on. */
+  isVisible(e: Element): boolean {
+    for (let at: Element | undefined = e; at; at = at.parent ? this.byId.get(at.parent) : undefined) {
+      if (!this.isOn(at)) return false;
+    }
+    return true;
+  }
+
+  /**
+   * How much TF2 trims off each side, because it only draws things inside
+   * what they're part of. Sides it doesn't trim are zero or less.
+   */
+  trim(e: Element): [left: number, top: number, right: number, bottom: number] | null {
+    const [x, y, w, h] = e.area;
+    const sides: [number, number, number, number] = [-Infinity, -Infinity, -Infinity, -Infinity];
+    for (let up = e.parent && this.byId.get(e.parent); up; up = up.parent && this.byId.get(up.parent)) {
+      const [left, top, wide, tall] = up.area;
+      const over = [left - x, top - y, x + w - left - wide, y + h - top - tall];
+      over.forEach((amount, i) => (sides[i] = Math.max(sides[i]!, amount)));
+    }
+    return sides.some((side) => side > 0) ? sides : null;
+  }
+
+  /** Whether all of it is trimmed off. */
+  isTrimmedAway(e: Element): boolean {
+    const [left, top, right, bottom] = (this.trim(e) ?? [0, 0, 0, 0]).map((side) => Math.max(side, 0)) as Area;
+    return hasSize(e.area) && (left + right >= e.area[2] || top + bottom >= e.area[3]);
+  }
+
+  /** The outermost thing around an element, which is what people think of. */
+  groupOf(e: Element): Element {
+    let at = e;
+    for (let up = at.parent && this.byId.get(at.parent); up; up = up.parent && this.byId.get(up.parent)) at = up;
+    return at;
+  }
+
+  /**
+   * The area to show as selected. Many groups are as big as the screen, so a
+   * group is as big as what can be seen in it.
+   */
+  extent(e: Element): Area {
+    return this.ink(e) ?? e.area;
+  }
+
+  /** The area that has something in it, if any of it is on screen. */
+  private ink(e: Element): Area | null {
+    const parts = this.parts(e.id).filter((p) => this.isOn(p));
+    const areas = parts.map((p) => this.ink(p)).filter((a): a is Area => !!a);
+    if ((showsSomething(e) || parts.length === 0) && this.isOnScreen(e.area) && !this.isTrimmedAway(e)) {
+      areas.push(e.area);
+    }
+    return areas.length ? areas.reduce(around) : null;
+  }
+
+  /** An element and everything inside it. */
+  family(e: Element): Set<string> {
+    const ids = new Set([e.id]);
+    const add = (id: string) => {
+      for (const part of this.parts(id)) {
+        ids.add(part.id);
+        add(part.id);
+      }
+    };
+    add(e.id);
+    return ids;
+  }
+
+  /**
+   * Which part of the screen something is measured from. Some groups are a
+   * see-through sheet over the whole screen, so for those it's what's on them.
+   */
+  anchor(e: Element): Anchor {
+    const sheet = e.area[2] >= this.width && e.area[3] >= this.height * 0.9;
+    const first = this.parts(e.id).find((p) => this.isOn(p) && this.isOnScreen(p.area));
+    return anchorOf(sheet && first ? first : e);
+  }
+
+  /** Lines that something being moved can snap to, across and down. */
+  guides(e: Element): [across: number[], down: number[]] {
+    const near = e.parent ? this.parts(e.parent) : this.mainThings();
+    const areas = near.filter((o) => o !== e && this.isOn(o) && !o.by_game).map((o) => this.clip(this.extent(o)));
+    const screen: Area = [0, 0, this.width, this.height];
+    const lines = (at: 0 | 1) =>
+      [screen, ...areas.filter(hasSize)].flatMap((a) => [a[at], a[at] + a[at + 2]! / 2, a[at] + a[at + 2]!]);
+    return [lines(0), lines(1)];
+  }
+
+  isOnScreen([x, y, w, h]: Area): boolean {
+    return w > 0 && h > 0 && x < this.width && y < this.height && x + w > 0 && y + h > 0;
+  }
+
+  /** The main things that can be seen, as percentages, for a small preview. */
+  boxes(): Area[] {
+    return this.mainThings()
+      .map((e) => this.clip(this.extent(e)))
+      .filter((a) => hasSize(a) && size(a) < this.width * this.height * 0.5)
+      .map((a) => percent(a, this.width, this.height));
+  }
+
+  /** Important things that should show at this shape but are off screen. */
+  lost(): Element[] {
+    return this.mainThings().filter((e) => hasSize(e.area) && !this.ink(e));
+  }
+
+  private mainThings(): Element[] {
+    return this.view.main
+      .map((id) => this.byId.get(id))
+      .filter((e): e is Element => !!e && !e.by_game && this.isVisible(e) && this.draws(e));
+  }
+
+  private draws(e: Element): boolean {
+    return showsSomething(e) || this.parts(e.id).some((p) => this.isOn(p) && this.draws(p));
+  }
+
+  private clip([x, y, w, h]: Area): Area {
+    const left = Math.max(x, 0);
+    const top = Math.max(y, 0);
+    return [left, top, Math.min(x + w, this.width) - left, Math.min(y + h, this.height) - top];
+  }
+
+  /** Everything visible, in the order it's drawn. */
+  visible(): Element[] {
+    return this.view.elements.filter((e) => this.isVisible(e) && hasSize(e.area));
+  }
+
+  /**
+   * What a click lands on. The first click picks a whole group, and another
+   * click inside it picks the part under the pointer.
+   */
+  pick(x: number, y: number, selected: string | null): Element | null {
+    const hits = this.visible()
+      .filter((e) => (e.by_game ? this.onEdge(e, x, y) : e.parent || this.parts(e.id).length === 0) && contains(e.area, x, y))
+      // The smallest is the most specific. On a tie, the one drawn last is on top.
+      .sort((a, b) => size(a.area) - size(b.area) || this.order(b) - this.order(a));
+    const hit = hits[0];
+    if (!hit) return null;
+    const group = this.groupOf(hit);
+    const current = selected ? this.byId.get(selected) : undefined;
+    return current && this.groupOf(current) === group ? hit : group;
+  }
+
+  /** Where the name goes on something that the game fills in. */
+  label(e: Element): 'left' | 'center' | 'right' {
+    const [x, , w] = e.area;
+    if (w > this.width * 0.9) return 'center';
+    return x + w / 2 > this.width / 2 ? 'right' : 'left';
+  }
+
+  /**
+   * Places that the game fills in can cover half the screen, so they're only
+   * picked by their outline or name.
+   */
+  private onEdge(e: Element, x: number, y: number): boolean {
+    const [left, top, w, h] = e.area;
+    const edge = 12;
+    if (x < left + edge || x > left + w - edge || y < top + edge || y > top + h - edge) return true;
+    const long = e.name.length * 13 + 28;
+    const start = left + { left: 0, center: (w - long) / 2, right: w - long }[this.label(e)];
+    return y < top + 46 && x >= start && x < start + long;
+  }
+
+  private order(e: Element): number {
+    return this.view.elements.indexOf(e);
+  }
+}
+
+/**
+ * What to say under each small preview. Something that's off screen at every
+ * shape was put there on purpose, so it isn't mentioned.
+ */
+export function warnings(shapes: readonly Scene[]): (string | undefined)[] {
+  const lost = shapes.map((scene) => scene.lost());
+  return lost.map((here) => {
+    const one = here.find((e) => lost.some((there) => !there.some((other) => other.id === e.id)));
+    return one && `${one.name} is off screen`;
+  });
+}
+
+const showsSomething = (e: Element) => e.by_game || !!(e.text || e.picture || e.border || e.fill);
+const size = ([, , w, h]: Area) => w * h;
+const hasSize = ([, , w, h]: Area) => w > 0 && h > 0;
+const contains = ([ax, ay, w, h]: Area, x: number, y: number) =>
+  x >= ax && y >= ay && x < ax + w && y < ay + h;
+
+function around(a: Area, b: Area): Area {
+  const x = Math.min(a[0], b[0]);
+  const y = Math.min(a[1], b[1]);
+  return [x, y, Math.max(a[0] + a[2], b[0] + b[2]) - x, Math.max(a[1] + a[3], b[1] + b[3]) - y];
+}
+
+const value = (e: Element, key: string) =>
+  e.settings.find((s) => s.key.toLowerCase() === key)?.value.trim().toLowerCase() ?? '';
+
+/** Which part of the screen something is measured from. */
+export function anchorOf(e: Element): Anchor {
+  const across = { r: 'right', c: 'centre' }[value(e, 'xpos')[0] ?? ''] ?? 'left';
+  const down = { r: 'bottom', c: 'middle' }[value(e, 'ypos')[0] ?? ''] ?? 'top';
+  if (across === 'centre' && down === 'middle') return 'centre';
+  return `${down} ${across}` as Anchor;
+}
+
+/** Moves an edge or the middle onto a line if one is close enough. */
+export function snap(
+  at: number,
+  length: number,
+  lines: readonly number[],
+  reach: number,
+): { at: number; line: number | undefined } {
+  let best = { at, line: undefined as number | undefined };
+  let miss = reach;
+  for (const line of lines) {
+    for (const part of [0, length / 2, length]) {
+      const away = Math.abs(at + part - line);
+      if (away < miss) {
+        miss = away;
+        best = { at: line - part, line };
+      }
+    }
+  }
+  return best;
+}
+
+const SIDES = { left: 0, centre: 1, right: 2 } as const;
+const ENDS = { top: 0, middle: 1, bottom: 2 } as const;
+
+/** An anchor as numbers: 0, 1 or 2 across, then down. */
+export function sides(anchor: Anchor): [across: 0 | 1 | 2, down: 0 | 1 | 2] {
+  if (anchor === 'centre') return [1, 1];
+  const [down, across] = anchor.split(' ') as [keyof typeof ENDS, keyof typeof SIDES];
+  return [SIDES[across], ENDS[down]];
+}
+
+/** Grows an area without moving the side it's held by. */
+export function grow([x, y, w, h]: Area, factor: number, anchor: Anchor): Area {
+  const [across, down] = sides(anchor);
+  return [x - (w * (factor - 1) * across) / 2, y - (h * (factor - 1) * down) / 2, w * factor, h * factor];
+}
+
+export const percent = ([x, y, w, h]: Area, width: number, height: number): Area => [
+  (x / width) * 100,
+  (y / height) * 100,
+  (w / width) * 100,
+  (h / height) * 100,
+];
