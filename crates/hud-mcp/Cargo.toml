@@ -3,6 +3,7 @@ name = "hud-mcp"
 description = "Lets AI apps look at a HUD and change it"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 

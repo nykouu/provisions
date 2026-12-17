@@ -3,6 +3,7 @@ name = "provisions"
 description = "A visual editor for Team Fortress 2 HUDs"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 rust-version.workspace = true
 

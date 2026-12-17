@@ -151,6 +151,15 @@ nothing changes.
 - [x] **4. Assets:** your own pictures and fonts, a text editor, and more screens
 - [ ] **5. Coverage:** the remaining screens
 
+## Licence
+
+Provisions is free software under the [GNU General Public License, version 3](LICENSE).
+You can use, change and share it, and anything you share that's made from it has
+to be free in the same way. HUDs you make with Provisions are yours.
+
+The Grandstander font in `app/src/assets` has its own licence, the SIL Open Font
+License, which is beside it.
+
 ---
 
 A fan project. Not made or endorsed by Valve. No game files are included.

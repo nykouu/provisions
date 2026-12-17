@@ -3,6 +3,7 @@ name = "hud-calibrate"
 description = "Checks Provisions' layout rules against the real game, to the pixel"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
