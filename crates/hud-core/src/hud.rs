@@ -389,8 +389,10 @@ impl Encoding {
     pub(crate) fn of(bytes: &[u8]) -> (Self, String) {
         if let [0xFF, 0xFE, rest @ ..] = bytes {
             let units = rest
-                .chunks_exact(2)
-                .map(|b| u16::from_le_bytes([b[0], b[1]]));
+                .as_chunks()
+                .0
+                .iter()
+                .map(|&pair| u16::from_le_bytes(pair));
             let text = char::decode_utf16(units)
                 .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
                 .collect();

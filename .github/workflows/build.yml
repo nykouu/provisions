@@ -17,6 +17,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Each new version has new lints, so moving to one is a change of its own.
+  RUST: "1.100"
 
 jobs:
   test:
@@ -31,12 +33,13 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - run: rustup toolchain install ${{ env.RUST }} --profile minimal --component clippy,rustfmt && rustup default ${{ env.RUST }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - run: cargo fmt --all --check
-        if: matrix.system == 'Linux'
-      - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        if: ${{ !cancelled() }}
+      - run: cargo fmt --all --check
+        if: ${{ !cancelled() && matrix.system == 'Linux' }}
 
   bundle:
     name: Build for ${{ matrix.system }}
@@ -63,7 +66,7 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: app/package-lock.json
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: rustup toolchain install ${{ env.RUST }} --profile minimal --component clippy && rustup default ${{ env.RUST }}
       - if: matrix.system == 'macOS'
         run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -75,6 +78,8 @@ jobs:
         working-directory: app
         shell: bash
         run: npx tauri build --bundles ${{ matrix.bundles }} ${{ matrix.target && format('--target {0}', matrix.target) }} -- --locked
+      - run: cargo clippy --locked -p provisions -- -D warnings
+        if: matrix.system == 'Linux'
       - uses: actions/upload-artifact@v7
         with:
           name: provisions-${{ matrix.system }}

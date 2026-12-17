@@ -13,8 +13,10 @@ pub(crate) enum Encoding {
 pub(crate) fn decode(raw: Vec<u8>) -> (Vec<u8>, Encoding) {
     if raw.starts_with(&[0xFF, 0xFE]) && raw.len().is_multiple_of(2) {
         let units: Vec<u16> = raw[2..]
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .as_chunks()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
             .collect();
         if let Ok(text) = String::from_utf16(&units) {
             return (text.into_bytes(), Encoding::Utf16Le);
