@@ -100,9 +100,17 @@ console are reported as missing.
 - **More screens** has the scoreboard, class select, round results and others.
 - **Change the match** shows the HUD as another class or team, with other numbers,
   or on another kind of map.
-- **Picture** and **Words** add something new to a group, and **Use your own**
-  replaces a picture. Pictures keep their shape, and can be dropped on the
+- **Right-click** anything for a menu: use your own picture, change the words or
+  font, bring it to the front, take it out, and more.
+- **Picture** and **Words** add something new. With nothing chosen, it stands on
+  its own. With part of a group chosen, it joins that group and moves with it.
+- **Use your own** replaces a picture, including the 3D backdrops of the team and
+  class select screens. Pictures keep their shape, and can be dropped on the
   window. Letters can use any font on your computer, which is copied into the HUD.
+- **Pictures can move**: GIF, APNG and WebP become animated TF2 materials, with up
+  to 300 frames and at most 512 pixels a side.
+- **Scroll** to zoom in on the pointer, or use Ctrl with + and -. Ctrl 0 shows the
+  whole screen again. Drag with the middle button, or hold Space, to look around.
 - **Files** opens the HUD's files beside the preview, which follows as you type.
 - **Try it in TF2** saves, then makes this the HUD that TF2 uses. Others are moved
   to `tf/custom_off`, and you can switch back from the start screen.
@@ -158,8 +166,11 @@ You can use, change and share it, and anything you share that's made from it has
 to be free in the same way. HUDs you make with Provisions are yours.
 
 The Grandstander font in `app/src/assets` has its own licence, the SIL Open Font
-License, which is beside it.
+License, which is beside it. The room behind the HUD, `room.webp`, is a
+screenshot of Team Fortress 2. What it shows belongs to Valve, so the GPL doesn't
+cover it.
 
 ---
 
-A fan project. Not made or endorsed by Valve. No game files are included.
+A fan project. Not made or endorsed by Valve. No game files are included,
+apart from what that screenshot shows.

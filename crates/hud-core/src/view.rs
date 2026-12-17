@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::catalogue::{self, Group, Part};
 use crate::moment::Moment;
 use crate::scheme::{Border, Colour};
-use crate::{Hud, Owner};
+use crate::{pictures, Hud, Owner};
 
 /// A screen that can be shown.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -203,6 +203,11 @@ pub struct Setting {
     pub source: Source,
 }
 
+/// A panel that covers the screen for all of a match. The game itself only
+/// uses it for the round timer, so it's where things that aren't part of any
+/// group can go.
+pub(crate) const OPEN_SPACE: &[&str] = &["HudMatchStatus"];
+
 /// Works out where everything goes on a screen.
 pub(crate) fn scene(files: &dyn Files, request: Request) -> Result<Scene, NotFound> {
     let (screen, options) = (request.screen(), request.options());
@@ -356,6 +361,7 @@ impl<'a> Builder<'a> {
             self.view.main.push(self.ids[&id].clone());
             self.group(id, group);
         }
+        self.on_their_own();
         // Everything else in the main layout, kept out of the way.
         let rest: Vec<PanelId> = self
             .scene
@@ -382,6 +388,48 @@ impl<'a> Builder<'a> {
                     parent: None,
                     shown: false,
                     by_game: true,
+                },
+            );
+        }
+    }
+
+    /// Things that the HUD added without making them part of a group.
+    fn on_their_own(&mut self) {
+        let Some(space) = self.scene.find(OPEN_SPACE) else {
+            return;
+        };
+        for id in self.inside(space) {
+            let panel = self.scene.panel(id);
+            let top = panel.parent == Some(space);
+            let outer = panel
+                .parent
+                .filter(|_| !top)
+                .map(|parent| &self.ids[&parent]);
+            let known = |id: &String| self.view.elements.iter().any(|e| e.id == *id);
+            // Parts of the round timer are there already, and the rest of what
+            // TF2 has there is for moments that aren't shown.
+            if known(&self.ids[&id])
+                || (top && self.default.contains(&self.ids[&id]))
+                || outer.is_some_and(|outer| !known(outer))
+                || panel.blocks.is_empty()
+            {
+                continue;
+            }
+            let on_screen = self.scene.visible_rect(id).is_some();
+            if top && panel.visible && on_screen {
+                self.view.main.push(self.ids[&id].clone());
+            }
+            self.add(
+                id,
+                Look {
+                    name: catalogue::humanise(&panel.name),
+                    note: "",
+                    sample: "",
+                    words: None,
+                    picture: "",
+                    parent: panel.parent.filter(|_| !top),
+                    shown: panel.visible && !is_sometimes(panel),
+                    by_game: is_filled_by_game(panel),
                 },
             );
         }
@@ -475,9 +523,14 @@ impl<'a> Builder<'a> {
         for id in self.inside(host) {
             let panel = self.scene.panel(id);
             let top = panel.parent == Some(host) && sheet;
-            // A model that fills the screen is a backdrop, and there's nothing
-            // to see of it here.
-            let by_game = is_filled_by_game(panel);
+            let model = Some(panel)
+                .filter(|panel| is_model(panel))
+                .and_then(pictures::model_name)
+                .filter(|name| self.hud.has_model(name))
+                .unwrap_or_default();
+            // A model that fills the screen is a backdrop. If its files aren't
+            // there, there's nothing to see of it here.
+            let by_game = is_filled_by_game(panel) && model.is_empty();
             let backdrop = by_game && panel.rect.width >= screen.width;
             let shown = panel.visible && !is_sometimes(panel) && !backdrop;
             if top && shown && self.scene.visible_rect(id).is_some() {
@@ -490,7 +543,7 @@ impl<'a> Builder<'a> {
                     note: "",
                     sample: "",
                     words: None,
-                    picture: "",
+                    picture: &model,
                     parent: if top { None } else { panel.parent },
                     shown,
                     by_game,
@@ -975,6 +1028,11 @@ fn is_filled_by_game(panel: &Panel) -> bool {
     ]
     .iter()
     .any(|kind| is_control(panel, kind))
+}
+
+/// Whether it shows a 3D model that the HUD picks.
+pub(crate) fn is_model(panel: &Panel) -> bool {
+    is_control(panel, "CModelPanel")
 }
 
 fn is_control(panel: &Panel, kind: &str) -> bool {

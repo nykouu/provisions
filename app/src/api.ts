@@ -140,6 +140,7 @@ export type Change =
   | { do: 'reset'; id: string }
   | { do: 'picture'; id: string; name: string }
   | { do: 'add'; id: string; area: Area; words: string }
+  | { do: 'stack'; id: string; front: boolean }
   | { do: 'remove'; id: string }
   | { do: 'font'; id: string; family: string; everywhere: boolean }
   | { do: 'file'; path: string; text: string };
@@ -189,7 +190,7 @@ export const menuFont = (game: string, secondary: boolean) =>
   invoke<ArrayBuffer>('menu_font', { game, secondary });
 export const fileText = (file: string) => invoke<string>('file_text', { file });
 export const showFile = (file: string) => invoke<void>('show_file', { file });
-/** `file` is a picture on this computer, for changes that need one. */
+/** Adding something with an empty id makes it stand on its own. `file` is a picture on this computer, for changes that need one. */
 export const change = (request: Request, change: Change, label: string, file: string | null) =>
   invoke<Status>('change', { request, change, label, file });
 export const typefaces = () => invoke<Typeface[]>('typefaces');
@@ -209,7 +210,7 @@ export const plan = () => invoke<Plan>('plan');
 export const putInGame = () => invoke<boolean>('put_in_game', { when: now() });
 export const startGame = () => invoke<void>('start_game');
 export const showBackups = () => invoke<void>('show_backups');
-export const PICTURES = ['png', 'jpg', 'jpeg', 'webp'];
+export const PICTURES = ['png', 'apng', 'jpg', 'jpeg', 'webp', 'gif'];
 export const pickPicture = () =>
   chooseFolder({ title: 'Choose a picture', filters: [{ name: 'Pictures', extensions: PICTURES }] });
 export const pickFolder = (title: string) => chooseFolder({ directory: true, title });

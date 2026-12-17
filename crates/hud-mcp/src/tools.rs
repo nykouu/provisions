@@ -109,18 +109,23 @@ pub(crate) fn list() -> Value {
         tool("set_value", "Set a raw value", "Sets one raw value of an element, such as fgcolor, zpos, visible or labelText.", true, json!({ "id": id, "key": { "type": "string" }, "value": { "type": "string" } }), &["id", "key", "value"], edits.clone()),
         tool(
             "set_picture", "Change a picture",
-            "Makes an element show a PNG, JPEG or WebP from this computer. It's converted for TF2 and keeps its shape.",
+            "Makes an element show a PNG, JPEG, WebP or GIF from this computer. It's converted for TF2 and keeps its shape, and moving ones keep moving. On a 3D backdrop, it takes the backdrop's place.",
             true, json!({ "id": id, "path": { "type": "string", "description": "Full path of the picture." } }), &["id", "path"], edits.clone()
         ),
         tool(
             "add_element", "Add a picture or words",
-            "Adds a picture or some words to a group, so it moves with it. Give either path or words. TF2 only draws what's inside the group's own box, so check with see_screen.",
+            "Adds a picture or some words. Give either path or words. Without a group, it stands on its own. With one, it moves along with it, but TF2 only draws what's inside the group's own box, so check with see_screen.",
             true, json!({
-                "group": { "type": "string", "description": "The id of an element to add it beside." },
+                "group": { "type": "string", "description": "The id of an element to add it beside. Leave it out for something that stands on its own." },
                 "left": { "type": "number" }, "top": { "type": "number" },
                 "new_width": { "type": "number" }, "new_height": { "type": "number" },
                 "path": { "type": "string" }, "words": { "type": "string" }
-            }), &["group", "left", "top", "new_width", "new_height"], edits.clone()
+            }), &["left", "top", "new_width", "new_height"], edits.clone()
+        ),
+        tool(
+            "stack_element", "Put an element in front or behind",
+            "Puts an element in front of everything in the same group, or behind it.",
+            true, json!({ "id": id, "front": { "type": "boolean" } }), &["id", "front"], edits.clone()
         ),
         tool("remove_element", "Remove an element", "Takes out something that this HUD added. Things that come with TF2 can only be hidden, with set_value visible 0.", true, json!({ "id": id }), &["id"], edits.clone()),
         tool("list_fonts", "List fonts", "Lists the fonts on this computer and the ones the HUD already has.", false, json!({}), &[], reads.clone()),
@@ -509,7 +514,7 @@ fn list_fonts(hud: &mut Option<Hud>) -> Answer {
 
 /// Pictures are read from wherever the person keeps them. Only what turns out
 /// to be a picture is ever used.
-fn picture(path: &str) -> Result<(String, hud_core::Picture), String> {
+fn picture(path: &str) -> Result<(String, hud_core::Clip), String> {
     const MOST: u64 = 64 * 1024 * 1024;
     let path = PathBuf::from(path);
     let size =
@@ -567,6 +572,7 @@ fn to_change(name: &str, arguments: &Value) -> Option<Result<Change, String>> {
             read(arguments).map(|Letters { id, pixels }| Change::Letters { id, pixels })
         }
         "reset_element" => read(arguments).map(|Id { id }| Change::Reset { id }),
+        "stack_element" => read(arguments).map(|Stack { id, front }| Change::Stack { id, front }),
         "remove_element" => read(arguments).map(|Id { id }| Change::Remove { id }),
         "set_picture" => read(arguments).and_then(|With { id, path }| {
             let (name, picture) = picture(&path)?;
@@ -645,6 +651,12 @@ struct Letters {
 }
 
 #[derive(Deserialize)]
+struct Stack {
+    id: String,
+    front: bool,
+}
+
+#[derive(Deserialize)]
 struct With {
     id: String,
     path: String,
@@ -652,6 +664,7 @@ struct With {
 
 #[derive(Deserialize)]
 struct New {
+    #[serde(default)]
     group: String,
     left: f64,
     top: f64,

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import * as api from './api';
 import { Ask, AskName, AskWords } from './Ask';
+import { ContextMenu, type Item } from './ContextMenu';
 import { Details } from './Details';
 import { FileView } from './FileView';
 import { FontPicker } from './FontPicker';
@@ -11,7 +12,7 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { Button, Checkbox, ElementRow, IconButton, Notice, RatioPreview, Tabs } from './kit/kit';
 import { Scene, warnings, type Eyes } from './scene';
 import { MomentBar, USUAL } from './MomentBar';
-import { Stage, type Move } from './Stage';
+import { Stage, type Move, type Spot } from './Stage';
 import { SHAPES, useEditor } from './useEditor';
 
 /** The two that people change most have tabs, and the rest are in a list. */
@@ -37,7 +38,8 @@ type Asking =
   | { what: 'leave'; then: () => void }
   | { what: 'switch'; rivals: string[] }
   | { what: 'ready'; restart: boolean }
-  | { what: 'words'; of: api.Element; group: string }
+  | { what: 'words'; of: api.Element | null; at: [number, number] | null; title: string }
+  | { what: 'reword'; id: string; old: string }
   | { what: 'font'; id: string; words: string; family: string };
 
 interface Props {
@@ -61,6 +63,9 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
   const [moment, setMoment] = useState(USUAL);
   const [pretending, setPretending] = useState(false);
   const [asking, setAsking] = useState<Asking | null>(null);
+  const [menu, setMenu] = useState<{ id: string | null; spot: Spot } | null>(null);
+  const [zoomTools, setZoomTools] = useState<HTMLElement | null>(null);
+  const locate = useRef<((x: number, y: number) => [number, number] | null) | null>(null);
   const [toast, setToast] = useState<ReactNode>(null);
   /** Whether something was saved that TF2 only reads when it starts. */
   const restart = useRef(false);
@@ -76,9 +81,10 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
 
   // Something new is chosen right away, ready to be put in its place.
   const before = useRef<ReadonlySet<string> | null>(null);
-  const add = (e: api.Element, area: api.Area, words: string, path: string | null) => {
-    before.current = new Set(loaded?.view.elements.map((e) => e.id));
-    void change({ do: 'add', id: e.id, area, words }, '', path);
+  const expectNew = () => (before.current = new Set(loaded?.view.elements.map((e) => e.id)));
+  const add = (e: api.Element | null, area: api.Area, words: string, path: string | null) => {
+    expectNew();
+    void change({ do: 'add', id: e?.id ?? '', area, words }, '', path);
   };
   useEffect(() => {
     const known = before.current;
@@ -187,36 +193,100 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
     refresh();
   }, [news, refresh, editor.setStatus]);
 
-  /** Where something new goes: in the middle of its group, at a handy size. */
-  const spotIn = (e: api.Element, width: number, height: number): api.Area => {
-    const [x, y, w, h] = scene!.extent(e);
-    const unit = SHAPES[shape]!.height / 480;
+  /**
+   * Where something new goes: in the middle of its group or of the screen, or
+   * around a place on it.
+   */
+  const spotIn = (e: api.Element | null, width: number, height: number, at?: [number, number] | null): api.Area => {
+    const screen = SHAPES[shape]!;
+    const [x, y, w, h] = at ? [...at, 0, 0] : e ? scene!.extent(e) : [0, 0, screen.width, screen.height];
+    const unit = screen.height / 480;
     const [wide, tall] = [width * unit, height * unit];
     return [x + (w - wide) / 2, y + (h - tall) / 2, wide, tall];
   };
-  const addPicture = async (e: api.Element) => {
+  const newPicture = (e: api.Element | null, path: string, at?: [number, number] | null) => {
+    const size = e ? 40 : 90;
+    add(e, spotIn(e, size, size, at), '', path);
+  };
+  const addPicture = async (e: api.Element | null, at?: [number, number]) => {
     const path = await api.pickPicture();
-    if (path) add(e, spotIn(e, 40, 40), '', path);
+    if (path) newPicture(e, path, at);
+  };
+  const addWords = (e: api.Element | null, at: [number, number] | null = null) =>
+    setAsking({ what: 'words', of: e, at, title: e ? `Add words to ${scene!.groupOf(e).name}` : 'Add words' });
+  const usePicture = (e: api.Element, path: string) => {
+    // A picture takes the place of a 3D backdrop, as something new.
+    if (e.picture?.name.startsWith('model:')) expectNew();
+    void change({ do: 'picture', id: e.id, name: '' }, '', path);
   };
   const changePicture = async (e: api.Element) => {
     const path = await api.pickPicture();
-    if (path) void change({ do: 'picture', id: e.id, name: '' }, '', path);
+    if (path) usePicture(e, path);
+  };
+  const openFont = (e: api.Element) =>
+    e.text && setAsking({ what: 'font', id: e.id, words: e.text.words, family: e.text.family });
+
+  /** What a right click offers. */
+  const menuFor = (e: api.Element | undefined, spot: Spot['screen'] | null): Item[][] => {
+    const fresh: Item[] = [
+      { label: spot ? 'Add a picture here' : 'Add a picture', onPick: () => void addPicture(null, spot ?? undefined) },
+      { label: spot ? 'Add words here' : 'Add words', onPick: () => addWords(null, spot) },
+    ];
+    const history: Item[] = [
+      { label: 'Undo', keys: 'Ctrl Z', disabled: !status.can_undo, onPick: () => void undo() },
+      { label: 'Redo', keys: 'Ctrl Y', disabled: !status.can_redo, onPick: () => void redo() },
+    ];
+    if (!e || !scene) return [fresh, history];
+    const group = scene.groupOf(e);
+    const written = e.settings.find((s) => s.key.toLowerCase() === 'labeltext')?.value ?? '';
+    const own: Item[] = [];
+    if (canChangePicture(e)) {
+      own.push({ label: e.added ? 'Change the picture' : 'Use your own picture', onPick: () => void changePicture(e) });
+    };
+    if (e.text && !e.locked && scene.parts(e.id).length === 0) {
+      // Where the game writes something, words of your own wouldn't last.
+      if (written && !written.includes('%')) {
+        own.push({ label: 'Change the words', onPick: () => setAsking({ what: 'reword', id: e.id, old: e.text!.words }) });
+      }
+      own.push({ label: 'Change the font', onPick: () => openFont(e) });
+    }
+    const order: Item[] = e.locked
+      ? []
+      : [
+          { label: 'Bring to front', onPick: () => void change({ do: 'stack', id: e.id, front: true }) },
+          { label: 'Send to back', onPick: () => void change({ do: 'stack', id: e.id, front: false }) },
+        ];
+    const find: Item[] = [];
+    if (group !== e) find.push({ label: `Choose all of ${group.name}`, onPick: () => setSelected(group.id) });
+    if (e.source) find.push({ label: 'Show in file', onPick: () => setFile(e.source) });
+    find.push({
+      label: scene.isOn(e) ? 'Hide in this preview' : 'Show in this preview',
+      onPick: () => setEyes({ ...eyes, [e.id]: !scene.isOn(e) }),
+    });
+    const last: Item[] = e.added
+      ? [{ label: 'Take out', keys: 'Delete', onPick: () => void change({ do: 'remove', id: e.id }) }]
+      : e.locked
+        ? []
+        : [{ label: 'Reset', onPick: () => void change({ do: 'reset', id: e.id }) }];
+    return [own, order, fresh, find, last];
   };
 
-  // A picture dropped on the screen joins whatever is chosen, or replaces it
-  // if it's a picture too.
-  const dropped = useRef((_paths: string[]) => undefined as void);
-  dropped.current = (paths) => {
+  // A picture dropped on the chosen picture replaces it. Anywhere else, it
+  // becomes something new.
+  const dropped = useRef((_paths: string[], _x: number, _y: number) => undefined as void);
+  dropped.current = (paths, x, y) => {
     const path = paths.find((p) => api.PICTURES.includes(p.slice(p.lastIndexOf('.') + 1).toLowerCase()));
     if (asking) return;
-    if (!path) setError('Only pictures can be dropped here: PNG, JPEG or WebP.');
-    else if (!choice) setError('Choose part of your HUD first, then drop the picture again.');
-    else if (choice.picture) void change({ do: 'picture', id: choice.id, name: '' }, '', path);
-    else add(choice, spotIn(choice, 40, 40), '', path);
+    const at = locate.current?.(x, y) ?? null;
+    if (!path) setError('Only pictures can be dropped here: PNG, JPEG, WebP or GIF.');
+    else if (choice && at && canChangePicture(choice) && isIn(at, choice.area)) usePicture(choice, path);
+    else newPicture(null, path, at);
   };
   useEffect(() => {
     const stop = getCurrentWebview().onDragDropEvent(({ payload }) => {
-      if (payload.type === 'drop' && payload.paths.length) dropped.current(payload.paths);
+      if (payload.type !== 'drop' || !payload.paths.length) return;
+      const { x, y } = payload.position;
+      dropped.current(payload.paths, x / window.devicePixelRatio, y / window.devicePixelRatio);
     });
     return () => void stop.then((f) => f());
   }, []);
@@ -248,6 +318,7 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
       else if (ctrl && key === 'z' && !e.shiftKey) void undo();
       else if (ctrl && (key === 'y' || key === 'z')) void redo();
       else if (key === 'escape') setSelected(null);
+      else if (key === 'delete' && choice?.added) void change({ do: 'remove', id: choice.id });
       else if (key.startsWith('arrow') && choice && scene && !choice.locked && !ctrl && !e.altKey) {
         if (e.target instanceof HTMLElement && e.target.role === 'tab') return;
         // The smallest step that the files can hold.
@@ -270,15 +341,27 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
     setSelected(null);
   };
   const row = (e: api.Element) => (
-    <ElementRow
+    <div
       key={e.id}
-      name={e.name}
-      note={e.note || undefined}
-      selected={group === e}
-      visible={scene!.isOn(e)}
-      onSelect={() => setSelected(e.id)}
-      onVisible={(on) => setEyes({ ...eyes, [e.id]: on })}
-    />
+      onContextMenu={(event) => {
+        event.preventDefault();
+        setSelected(e.id);
+        // The keyboard can open this too, and then there's no pointer.
+        const box = event.currentTarget.getBoundingClientRect();
+        const at: [number, number] =
+          event.clientX || event.clientY ? [event.clientX, event.clientY] : [box.left + 20, box.bottom];
+        setMenu({ id: e.id, spot: { window: at, screen: [-1, -1] } });
+      }}
+    >
+      <ElementRow
+        name={e.name}
+        note={e.note || undefined}
+        selected={group === e}
+        visible={scene!.isOn(e)}
+        onSelect={() => setSelected(e.id)}
+        onVisible={(on) => setEyes({ ...eyes, [e.id]: on })}
+      />
+    </div>
   );
   const main = scene?.view.main.map((id) => scene.byId.get(id)!) ?? [];
   const others = scene?.view.elements.filter((e) => !e.parent && !scene.view.main.includes(e.id)) ?? [];
@@ -344,12 +427,11 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
         <main>
           <div className="tools">
             <Checkbox label="Compact" checked={compact} onChange={setCompact} />
-            {unseen ? (
+            <span ref={setZoomTools} className="zooming" />
+            {unseen && (
               <span className="unseen" role="status">
                 {unseen}
               </span>
-            ) : (
-              <span className="muted">This is the layout your TF2 shows</span>
             )}
             {tab === 'In-game' && (
               <Button kind="plate" onClick={() => setPretending(!pretending)}>
@@ -376,6 +458,9 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
               move={move}
               onMove={setMove}
               onDrop={drop}
+              onMenu={(id, spot) => setMenu({ id, spot })}
+              tools={zoomTools}
+              locate={locate}
               onSelect={(id) => {
                 setSelected(id);
                 // The file follows along.
@@ -420,12 +505,8 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
               onChange={change}
               onPicture={changePicture}
               onAddPicture={addPicture}
-              onAddWords={(e) =>
-                setAsking({ what: 'words', of: e, group: scene.groupOf(e).name })
-              }
-              onFont={(e) =>
-                e.text && setAsking({ what: 'font', id: e.id, words: e.text.words, family: e.text.family })
-              }
+              onAddWords={addWords}
+              onFont={openFont}
               custom={hud.folder !== null}
               advanced={advanced}
               onAdvanced={setAdvanced}
@@ -447,11 +528,32 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
         toast && <div className="toast">{toast}</div>
       )}
 
+      {menu && !asking && (
+        <ContextMenu
+          key={menu.spot.window.join()}
+          title={(menu.id && scene?.byId.get(menu.id)?.name) || 'This screen'}
+          at={menu.spot.window}
+          groups={menuFor(menu.id ? scene?.byId.get(menu.id) : undefined, menu.spot.screen[0] < 0 ? null : menu.spot.screen)}
+          onClose={() => setMenu(null)}
+        />
+      )}
       {asking?.what === 'words' && (
         <AskWords
-          group={asking.group}
+          title={asking.title}
           onWords={(words) => {
-            add(asking.of, spotIn(asking.of, 100, 24), words, null);
+            // Long enough for most fonts. Boxes cut off what doesn't fit.
+            add(asking.of, spotIn(asking.of, Math.min(Math.max(words.length * 13 + 10, 40), 600), 24, asking.at), words, null);
+            setAsking(null);
+          }}
+          onCancel={() => setAsking(null)}
+        />
+      )}
+      {asking?.what === 'reword' && (
+        <AskWords
+          title="Change the words"
+          old={asking.old}
+          onWords={(value) => {
+            void change({ do: 'set', id: asking.id, key: 'labelText', value });
             setAsking(null);
           }}
           onCancel={() => setAsking(null)}
@@ -548,6 +650,13 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
     </div>
   );
 }
+
+/** Whether someone can put their own picture there. */
+const canChangePicture = (e: api.Element) =>
+  !!e.picture && (!!e.source || e.settings.length > 0) && !e.picture.name.startsWith('icon:');
+
+const isIn = ([x, y]: [number, number], [left, top, width, height]: api.Area) =>
+  x >= left && y >= top && x < left + width && y < top + height;
 
 /** “A”, “A and B”, or “A, B and C”. */
 const list = (names: string[]) =>

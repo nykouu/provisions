@@ -21,5 +21,5 @@ pub mod view;
 
 pub use game::{Game, GameError};
 pub use hud::{Font, Hud, HudError, Owner};
-pub use hud_assets::Picture;
+pub use hud_assets::{Clip, Picture};
 pub use moment::{Class, Mode, Moment};

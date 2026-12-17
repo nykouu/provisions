@@ -14,7 +14,7 @@ use hud_core::assets::{self, Installed as Typefaces, InstalledFont};
 use hud_core::edit::{Change, Status};
 use hud_core::save::{self, Backups, SaveError};
 use hud_core::view::{self, Request, View};
-use hud_core::{steam, Font, Game, Hud, Owner, Picture};
+use hud_core::{steam, Clip, Font, Game, Hud, Owner, Picture};
 use hud_mcp::link::{self, Listening};
 use hud_mcp::Server;
 use serde::{Deserialize, Serialize};
@@ -138,12 +138,21 @@ fn change(
     typefaces: State<Computer>,
 ) -> Result<Status, String> {
     match &mut change {
-        Change::Picture { name, picture, .. } | Change::Add { name, picture, .. } => {
+        Change::Picture { name, picture, .. } => {
             if let Some(file) = file {
-                let bytes = fs::read(&file).map_err(|e| format!("That file can't be read: {e}"))?;
-                *picture = Some(assets::read_picture(&bytes).map_err(|e| e.to_string())?);
-                let title = file.file_name().unwrap_or_default();
-                *name = title.to_string_lossy().into_owned();
+                (*name, *picture) = read_picture(&file).map(|(name, clip)| (name, Some(clip)))?;
+            }
+        }
+        Change::Add {
+            name,
+            picture,
+            area,
+            ..
+        } => {
+            if let Some(file) = file {
+                let (title, clip) = read_picture(&file)?;
+                *area = within(*area, &clip.frames[0]);
+                (*name, *picture) = (title, Some(clip));
             }
         }
         Change::Font { family, file, .. } => {
@@ -159,6 +168,25 @@ fn change(
         hud.change(request, &change, &label)
             .map_err(|e| e.to_string())
     })
+}
+
+fn read_picture(file: &Path) -> Result<(String, Clip), String> {
+    let bytes = fs::read(file).map_err(|e| format!("That file can't be read: {e}"))?;
+    let clip = assets::read_picture(&bytes).map_err(|e| e.to_string())?;
+    let title = file.file_name().unwrap_or_default();
+    Ok((title.to_string_lossy().into_owned(), clip))
+}
+
+/// The largest area in the middle of another that has a picture's shape.
+fn within([x, y, width, height]: [f64; 4], picture: &Picture) -> [f64; 4] {
+    let shape = picture.width as f64 / picture.height as f64;
+    let (wide, tall) = (width.min(height * shape), height.min(width / shape));
+    [
+        x + (width - wide) / 2.0,
+        y + (height - tall) / 2.0,
+        wide,
+        tall,
+    ]
 }
 
 /// The fonts on this computer, which take a moment to find.
@@ -460,33 +488,41 @@ fn font(name: String, state: State<Open>) -> Result<Response, String> {
     state.with(|hud| hud.font(&name)).map(Response::new)
 }
 
-/// One of the pictures in the open HUD, as a PNG, multiplied by a colour.
+/// One of the pictures in the open HUD, as a PNG, multiplied by a colour. If it
+/// moves, so does the PNG.
 #[tauri::command(async)]
 fn picture(name: String, tint: Option<[u8; 4]>, state: State<Open>) -> Result<Response, String> {
-    let mut picture = state.with(|hud| hud.picture(&name))?;
+    let mut clip = state.with(|hud| hud.clip(&name))?;
     if let Some(tint) = tint {
-        for (channel, tint) in picture
-            .pixels
+        for (channel, tint) in clip
+            .frames
             .iter_mut()
+            .flat_map(|frame| frame.pixels.iter_mut())
             .flat_map(|pixel| pixel.iter_mut().zip(tint))
         {
             *channel = (u16::from(*channel) * u16::from(tint) / 255) as u8;
         }
     }
-    encode(&picture)
-        .map(Response::new)
-        .map_err(|e| e.to_string())
+    encode(&clip).map(Response::new).map_err(|e| e.to_string())
 }
 
-fn encode(picture: &Picture) -> Result<Vec<u8>, png::EncodingError> {
+fn encode(clip: &Clip) -> Result<Vec<u8>, png::EncodingError> {
+    let picture = &clip.frames[0];
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(&mut bytes, picture.width as u32, picture.height as u32);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.set_compression(png::Compression::Fast);
-    encoder
-        .write_header()?
-        .write_image_data(picture.pixels.as_flattened())?;
+    if clip.frames.len() > 1 {
+        encoder.set_animated(clip.frames.len() as u32, 0)?;
+        let length = (1000.0 / clip.rate).round().clamp(1.0, 65_535.0);
+        encoder.set_frame_delay(length as u16, 1000)?;
+    }
+    let mut writer = encoder.write_header()?;
+    for frame in &clip.frames {
+        writer.write_image_data(frame.pixels.as_flattened())?;
+    }
+    writer.finish()?;
     Ok(bytes)
 }
 

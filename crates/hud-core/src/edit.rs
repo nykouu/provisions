@@ -15,11 +15,11 @@ use hud_layout::units::{self, Space};
 use hud_layout::{PanelId, Rect, Scene};
 use serde::{Deserialize, Serialize};
 
-use crate::assets::{AssetError, FontFile};
+use crate::assets::{AssetError, FontFile, Shape};
 use crate::hud::{can_edit, Encoding};
 use crate::scheme;
-use crate::view::{self, Request};
-use crate::{Hud, Picture};
+use crate::view::{self, Kind, Request};
+use crate::{Clip, Hud};
 
 /// A change to make.
 #[derive(Clone, Debug, Deserialize)]
@@ -69,11 +69,13 @@ pub enum Change {
         name: String,
         /// The picture, which the app reads from wherever it is.
         #[serde(skip)]
-        picture: Option<Picture>,
+        picture: Option<Clip>,
     },
-    /// Adds something to a group.
+    /// Adds something.
     Add {
-        /// An element of the group that it should move with.
+        /// An element of the group that it should move with. Empty for
+        /// something that stands on its own.
+        #[serde(default)]
         id: String,
         /// Where it goes, in pixels: left, top, width and height.
         area: [f64; 4],
@@ -85,7 +87,14 @@ pub enum Change {
         name: String,
         /// The picture itself.
         #[serde(skip)]
-        picture: Option<Picture>,
+        picture: Option<Clip>,
+    },
+    /// Puts something in front of what's beside it, or behind.
+    Stack {
+        /// Which element.
+        id: String,
+        /// Whether it goes to the front.
+        front: bool,
     },
     /// Takes out something that the HUD added.
     Remove {
@@ -288,8 +297,11 @@ impl Hud {
             Change::Picture { id, name, picture } => {
                 let panel = find(id)?;
                 let rect = scene.panel(panel).rect;
-                let shape = f64::from(rect.width.max(1)) / f64::from(rect.height.max(1));
-                let name = add_picture(self, picture.as_ref(), name, shape)?;
+                let size = [rect.width, rect.height].map(f64::from);
+                let name = add_picture(self, picture.as_ref(), name, edit.shape(size))?;
+                if view::is_model(scene.panel(panel)) {
+                    return edit.replace_model(self, panel, &name);
+                }
                 // A picture in each team's colours takes over from `image`.
                 let mut keys = vec!["image"];
                 for key in ["teambg_1", "teambg_2", "teambg_3"] {
@@ -319,13 +331,23 @@ impl Hud {
                 name,
                 picture,
             } => {
+                let host = if id.is_empty() {
+                    edit.open_space(request.kind).ok_or(ChangeError::NoRoom)?
+                } else {
+                    find(id)?
+                };
                 let value = if words.is_empty() {
-                    let shape = area[2].max(1.0) / area[3].max(1.0);
+                    let shape = edit.shape([area[2], area[3]]);
                     add_picture(self, picture.as_ref(), name, shape)?
                 } else {
                     words.clone()
                 };
-                edit.add(self, find(id)?, *area, &value, words.is_empty())
+                edit.add(self, host, *area, &value, words.is_empty())
+            }
+            Change::Stack { id, front } => {
+                let panel = find(id)?;
+                let value = edit.stack(panel, *front).ok_or(ChangeError::Locked)?;
+                edit.write_one(self, panel, "zpos", &value)
             }
             Change::Remove { id } => {
                 let panel = find(id)?;
@@ -333,6 +355,20 @@ impl Hud {
                 let default = view::scene(&files, request).map_err(ChangeError::Missing)?;
                 if view::ids(&default).values().any(|there| there == id) {
                     return Err(ChangeError::NotAdded);
+                }
+                // A picture that took over from a 3D model gives its place back.
+                if let Some(model) = edit.model_behind(panel) {
+                    let known = view::ids(&default);
+                    let showed = known
+                        .iter()
+                        .any(|(&there, id)| *id == ids[&model] && default.panel(there).visible);
+                    if showed {
+                        Edit {
+                            scene: &scene,
+                            compact: false,
+                        }
+                        .write_one(self, model, "visible", "1")?;
+                    }
                 }
                 edit.remove(self, panel)
             }
@@ -419,9 +455,9 @@ impl Hud {
 
 fn add_picture(
     hud: &mut Hud,
-    picture: Option<&Picture>,
+    picture: Option<&Clip>,
     name: &str,
-    shape: f64,
+    shape: Shape,
 ) -> Result<String, ChangeError> {
     let picture = picture.ok_or(ChangeError::Asset(AssetError::NotAPicture))?;
     hud.add_picture(picture, name, shape)
@@ -674,6 +710,75 @@ impl Edit<'_> {
         ])
     }
 
+    /// How a picture should fit a place of some size, in pixels.
+    fn shape(&self, [width, height]: [f64; 2]) -> Shape {
+        let screen = self.scene.panel(Scene::ROOT).rect;
+        Shape {
+            ratio: width.max(1.0) / height.max(1.0),
+            // Empty bars beside a backdrop would look like a mistake.
+            fill: width >= f64::from(screen.width) && height >= f64::from(screen.height),
+        }
+    }
+
+    /// A panel over the whole screen for things that aren't part of any group.
+    fn open_space(&self, kind: Kind) -> Option<PanelId> {
+        match kind {
+            Kind::MainHud => self.scene.find(view::OPEN_SPACE),
+            Kind::MainMenu => self.scene.find(&["MainMenuOverride"]),
+            _ => {
+                let top = |(_, p): &(PanelId, &hud_layout::Panel)| p.parent == Some(Scene::ROOT);
+                self.scene.panels().find(top).map(|(id, _)| id)
+            }
+        }
+    }
+
+    /// The `zpos` that puts a panel in front of everything beside it, or
+    /// behind.
+    fn stack(&self, id: PanelId, front: bool) -> Option<String> {
+        let panel = self.scene.panel(id);
+        if panel.blocks.is_empty() {
+            return None;
+        }
+        let beside = self
+            .scene
+            .panels()
+            .filter(|&(other, p)| other != id && p.parent == panel.parent && !p.blocks.is_empty());
+        let heights = beside.map(|(_, p)| p.z);
+        let z = if front {
+            heights.max().map_or(panel.z, |z| panel.z.max(z + 1))
+        } else {
+            heights.min().map_or(panel.z, |z| panel.z.min(z - 1))
+        };
+        Some(z.clamp(-30_000, 30_000).to_string())
+    }
+
+    /// Shows a picture where a 3D model was, and hides the model.
+    fn replace_model(&self, hud: &mut Hud, id: PanelId, picture: &str) -> Result<(), ChangeError> {
+        // This can only change or add values. What's new goes at the end of
+        // the file after that, so nothing moves in between.
+        // The picture is for both layouts, so the model goes from both too.
+        let both = Edit {
+            scene: self.scene,
+            compact: false,
+        };
+        both.write_one(hud, id, "visible", "0")?;
+        let panel = self.scene.panel(id);
+        let same = |key: &str| panel.setting(key).unwrap_or("0").to_owned();
+        let place = ["xpos", "ypos", "zpos", "wide", "tall"].map(same);
+        let host = panel.parent.ok_or(ChangeError::Locked)?;
+        self.add_at(hud, host, &place, picture, true)
+    }
+
+    /// The hidden model in the same place as a picture, if there is one.
+    fn model_behind(&self, id: PanelId) -> Option<PanelId> {
+        let picture = self.scene.panel(id);
+        let found = self.scene.panels().find(|(_, p)| {
+            let same = p.parent == picture.parent && p.rect == picture.rect;
+            same && !p.visible && view::is_model(p)
+        });
+        found.map(|(id, _)| id)
+    }
+
     /// Adds a picture or some words to the group that a panel is in.
     fn add(
         &self,
@@ -683,30 +788,8 @@ impl Edit<'_> {
         value: &str,
         is_picture: bool,
     ) -> Result<(), ChangeError> {
-        // The group is whatever has a file that lists what's in it.
         let scene = self.scene;
-        let mut host = near;
-        let layout = loop {
-            let of_file = scene.panels().find_map(|(_, p)| {
-                let block = p.blocks.iter().find(|b| b.inside.is_none())?;
-                let mine = p.parent == Some(host) && p.control.is_some();
-                mine.then_some(block.layout)
-            });
-            if host == Scene::ROOT {
-                return Err(ChangeError::NoRoom);
-            }
-            match of_file {
-                Some(layout) => break layout,
-                None => host = scene.panel(host).parent.ok_or(ChangeError::NoRoom)?,
-            }
-        };
-        let path = scene.layouts()[layout].files[0].clone();
-        let refuse = |error| ChangeError::File(path.clone(), error);
-        let base = if is_picture { "MyPicture" } else { "MyWords" };
-        let name = (1..)
-            .map(|number| format!("{base}{number}"))
-            .find(|name| scene.child(host, name).is_none())
-            .unwrap_or_default();
+        let (host, _) = self.host(near)?;
         let rect = scene.screen_rect(host);
         let scale = scene.scale();
         let [x, y, width, height] = area.map(|n| n.round().clamp(-32_768.0, 32_767.0) as i32);
@@ -718,8 +801,69 @@ impl Edit<'_> {
             .map(|(_, p)| p.z)
             .max()
             .unwrap_or(0);
-        let place = [units(x - rect.x), units(y - rect.y), (top + 1).to_string()];
-        let size = [units(width.max(4)), units(height.max(4))];
+        // Things on an open screen stick to the side that they're nearest to,
+        // so they make sense at other shapes too.
+        let screen = scene.panel(Scene::ROOT).rect;
+        let side = |at: i32, from: i32, size: i32, room: i32| {
+            if rect != screen {
+                return units(at - from);
+            }
+            let start = match (at + size / 2) * 3 / room.max(1) {
+                i32::MIN..=0 => "0",
+                1 => "c0",
+                _ => "r0",
+            };
+            units::move_to(start, at, size, room, scale)
+        };
+        let place = [
+            side(x, rect.x, width, screen.width),
+            side(y, rect.y, height, screen.height),
+            (top + 1).to_string(),
+            units(width.max(4)),
+            units(height.max(4)),
+        ];
+        self.add_at(hud, host, &place, value, is_picture)
+    }
+
+    /// The group that a panel is in, and the layout that lists what's in it.
+    fn host(&self, near: PanelId) -> Result<(PanelId, usize), ChangeError> {
+        let scene = self.scene;
+        let mut host = near;
+        loop {
+            if host == Scene::ROOT {
+                return Err(ChangeError::NoRoom);
+            }
+            let of_file = scene.panels().find_map(|(_, p)| {
+                let block = p.blocks.iter().find(|b| b.inside.is_none())?;
+                let mine = p.parent == Some(host) && p.control.is_some();
+                mine.then_some(block.layout)
+            });
+            match of_file {
+                Some(layout) => return Ok((host, layout)),
+                None => host = scene.panel(host).parent.ok_or(ChangeError::NoRoom)?,
+            }
+        }
+    }
+
+    /// Adds a picture or some words to a group. The place is `xpos`, `ypos`,
+    /// `zpos`, `wide` and `tall`.
+    fn add_at(
+        &self,
+        hud: &mut Hud,
+        near: PanelId,
+        place: &[String; 5],
+        value: &str,
+        is_picture: bool,
+    ) -> Result<(), ChangeError> {
+        let scene = self.scene;
+        let (host, layout) = self.host(near)?;
+        let path = scene.layouts()[layout].files[0].clone();
+        let refuse = |error| ChangeError::File(path.clone(), error);
+        let base = if is_picture { "MyPicture" } else { "MyWords" };
+        let name = (1..)
+            .map(|number| format!("{base}{number}"))
+            .find(|name| scene.child(host, name).is_none())
+            .unwrap_or_default();
         let mut values = vec![
             (
                 "ControlName",
@@ -729,8 +873,8 @@ impl Edit<'_> {
             ("xpos", &place[0]),
             ("ypos", &place[1]),
             ("zpos", &place[2]),
-            ("wide", &size[0]),
-            ("tall", &size[1]),
+            ("wide", &place[3]),
+            ("tall", &place[4]),
             ("visible", "1"),
             ("enabled", "1"),
         ];

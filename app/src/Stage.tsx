@@ -1,7 +1,9 @@
 // Draws a screen of the game, and turns clicks into a choice.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import type { Area, Colour, Element, Kind, Shown, Words } from './api';
 import { familyOf, fit } from './fonts';
+import roomPicture from './assets/room.webp';
 import { Icon, SelectionFrame } from './kit/kit';
 import { usePicture } from './pictures';
 import { percent, snap, type Scene } from './scene';
@@ -24,28 +26,143 @@ interface Props {
   onMove: (move: Move | null) => void;
   onDrop: (move: Move) => void;
   onSelect: (id: string | null) => void;
+  /** A right click on something, or on nothing, at a place on the screen. */
+  onMenu: (id: string | null, spot: Spot) => void;
+  /** Where the zoom buttons go. */
+  tools: HTMLElement | null;
+  /** Gets a way to find a place in the window on the game's screen. */
+  locate: RefObject<((x: number, y: number) => [x: number, y: number] | null) | null>;
+}
+
+/** A place in the window, and the same one on the game's screen. */
+export interface Spot {
+  window: [x: number, y: number];
+  screen: [x: number, y: number];
 }
 
 /** How far the pointer goes before it counts as a drag, in real pixels. */
 const STEADY = 4;
 /** How near something has to be to snap, in real pixels. */
 const REACH = 7;
+/** How far in and out people can go, where 1 shows the whole screen. */
+const CLOSEST = 12;
+const FARTHEST = 0.5;
+
+/** How close the view is, and how far it's moved from the middle. */
+interface Look {
+  zoom: number;
+  x: number;
+  y: number;
+}
+const WHOLE: Look = { zoom: 1, x: 0, y: 0 };
 
 export function Stage(props: Props) {
-  const { scene, kind, width, height, selected, move, onMove, onDrop, onSelect } = props;
+  const { scene, kind, width, height, selected, move, onMove, onDrop, onSelect, onMenu, tools, locate } = props;
   const room = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
-  const [scale, setScale] = useState(0.5);
+  const [space, setSpace] = useState<[width: number, height: number]>([width / 2, height / 2]);
+  const [look, setLook] = useState(WHOLE);
+  const [holding, setHolding] = useState(false);
+  const usual = Math.min(space[0] / width, space[1] / height);
+  const scale = usual * look.zoom;
   const [lines, setLines] = useState<[number | undefined, number | undefined]>([undefined, undefined]);
   useLayoutEffect(() => {
     const el = room.current;
     if (!el) return;
-    const fit = () => setScale(Math.min(el.clientWidth / width, el.clientHeight / height));
-    fit();
-    const watch = new ResizeObserver(fit);
+    const measure = () => setSpace([el.clientWidth, el.clientHeight]);
+    measure();
+    const watch = new ResizeObserver(measure);
     watch.observe(el);
     return () => watch.disconnect();
-  }, [width, height]);
+  }, []);
+  useEffect(() => setLook(WHOLE), [width, height]);
+
+  /** Keeps some of the screen in view. */
+  const keepIn = useCallback(
+    ({ zoom, x, y }: Look): Look => {
+      const side = (at: number, length: number, room: number) => {
+        const spare = Math.max(0, (length * usual * zoom - room) / 2) + (zoom > 1 ? room * 0.2 : 0);
+        return Math.min(Math.max(at, -spare), spare);
+      };
+      return { zoom, x: side(x, width, space[0]), y: side(y, height, space[1]) };
+    },
+    [usual, width, height, space],
+  );
+  /** Zooms around a place in the window, or the middle of the view. */
+  const zoomBy = useCallback(
+    (factor: number, at?: { clientX: number; clientY: number }) =>
+      setLook((old) => {
+        const box = room.current?.getBoundingClientRect();
+        const zoom = Math.min(Math.max(old.zoom * factor, FARTHEST), CLOSEST);
+        const by = zoom / old.zoom;
+        const x = at && box ? at.clientX - box.left - box.width / 2 : 0;
+        const y = at && box ? at.clientY - box.top - box.height / 2 : 0;
+        return keepIn({ zoom, x: x - (x - old.x) * by, y: y - (y - old.y) * by });
+      }),
+    [keepIn],
+  );
+  useEffect(() => {
+    const el = room.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      // Some mice count in lines and some in pixels.
+      const pixels = e.deltaY * (e.deltaMode === 1 ? 33 : 1);
+      zoomBy(Math.exp(-Math.min(Math.max(pixels, -240), 240) * (e.ctrlKey ? 0.006 : 0.0016)), e);
+    };
+    // React's own wheel events can't stop the page from moving.
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [zoomBy]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === ' ' && e.target === document.body) {
+        setHolding(e.type === 'keydown');
+        e.preventDefault();
+        return;
+      }
+      if (e.type !== 'keydown' || !(e.ctrlKey || e.metaKey) || document.querySelector('dialog[open]')) return;
+      if (e.key === '+' || e.key === '=') zoomBy(1.25);
+      else if (e.key === '-' || e.key === '_') zoomBy(1 / 1.25);
+      else if (e.key === '0') setLook(WHOLE);
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('keyup', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keyup', onKey);
+    };
+  }, [zoomBy]);
+
+  const placeOf = (e: { clientX: number; clientY: number }): [number, number] => {
+    const box = stage.current!.getBoundingClientRect();
+    return [(e.clientX - box.left) / scale, (e.clientY - box.top) / scale];
+  };
+  locate.current = (clientX, clientY) => {
+    if (!stage.current) return null;
+    const [x, y] = placeOf({ clientX, clientY });
+    return x >= 0 && y >= 0 && x <= width && y <= height ? [x, y] : null;
+  };
+
+  /** Moves the view while the middle button or the space bar is held. */
+  const pan = (event: PointerEvent) => {
+    if (event.button !== 1 && !(event.button === 0 && holding)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const from = { x: event.clientX - look.x, y: event.clientY - look.y };
+    const drag = (e: globalThis.PointerEvent) =>
+      setLook((old) => keepIn({ zoom: old.zoom, x: e.clientX - from.x, y: e.clientY - from.y }));
+    const stop = () => {
+      window.removeEventListener('pointermove', drag);
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+    };
+    window.addEventListener('pointermove', drag);
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+  };
 
   const movingId = move?.id;
   const [originX, originY] = move?.from ?? [0, 0];
@@ -73,9 +190,7 @@ export function Stage(props: Props) {
   const start = (event: PointerEvent, how: 'move' | 'size') => {
     if (event.button !== 0 || !stage.current) return;
     event.stopPropagation();
-    const box = stage.current.getBoundingClientRect();
-    const at = (e: { clientX: number; clientY: number }) =>
-      [(e.clientX - box.left) / scale, (e.clientY - box.top) / scale] as const;
+    const at = placeOf;
     const [startX, startY] = at(event);
 
     // Pressing on what's already chosen moves it. Letting go without moving
@@ -99,7 +214,8 @@ export function Stage(props: Props) {
       const [x, y] = at(e);
       const [dx, dy] = [x - startX, y - startY];
       if (!latest && Math.hypot(dx, dy) * scale < STEADY) return;
-      if (target.locked) return;
+      // A backdrop has to be chosen first, or it would move by accident.
+      if (target.locked || (!keep && scene.covers(target))) return;
       const loose = e.altKey;
       let to: Area;
       let snapped: typeof lines = [undefined, undefined];
@@ -145,6 +261,15 @@ export function Stage(props: Props) {
     window.addEventListener('keydown', escape, true);
   };
 
+  const menu = (event: MouseEvent) => {
+    event.preventDefault();
+    const [x, y] = placeOf(event);
+    const hit = scene.pick(x, y, selected);
+    const target = choice && hit && scene.family(choice).has(hit.id) ? choice : hit;
+    onSelect(target?.id ?? null);
+    onMenu(target?.id ?? null, { window: [event.clientX, event.clientY], screen: [x, y] });
+  };
+
   const style: Record<string, string | number> = { width, height, transform: `scale(${scale})` };
   if (move) {
     style['--dx'] = `${move.to[0] - move.from[0]}px`;
@@ -155,16 +280,32 @@ export function Stage(props: Props) {
   const line = (at: number | undefined, length: number) => (at === undefined ? undefined : (at / length) * 100);
 
   return (
-    <div ref={room} className="room">
+    <div ref={room} className="room" data-holding={holding || undefined} onPointerDownCapture={pan}>
+      {tools &&
+        createPortal(
+          <>
+            <button type="button" className="zoom" title="Zoom out (Ctrl −)" aria-label="Zoom out" onClick={() => zoomBy(1 / 1.25)}>
+              &minus;
+            </button>
+            <button type="button" className="zoom level" title="Show the whole screen (Ctrl 0)" onClick={() => setLook(WHOLE)}>
+              {Math.round(look.zoom * 100)}%
+            </button>
+            <button type="button" className="zoom" title="Zoom in (Ctrl +)" aria-label="Zoom in" onClick={() => zoomBy(1.25)}>
+              +
+            </button>
+          </>,
+          tools,
+        )}
       <div
         ref={stage}
         className="stage"
-        style={{ width: width * scale, height: height * scale }}
+        style={{ width: width * scale, height: height * scale, transform: `translate(${look.x}px, ${look.y}px)` }}
         onPointerDown={(e) => start(e, 'move')}
+        onContextMenu={menu}
         role="img"
         aria-label={`Preview at ${width} by ${height}. Use the list to choose something with the keyboard, then the arrow keys to move it.`}
       >
-        {kind === 'main-menu' ? <Menu picture={scene.view.backdrop} /> : <Match />}
+        {kind === 'main-menu' ? <Menu picture={scene.view.backdrop} /> : <img src={roomPicture} alt="" draggable={false} />}
         {/* Drawn at the game's real size, then shrunk, so sums stay exact. */}
         <div className="screen" style={style}>
           {things}
@@ -364,22 +505,6 @@ function Label(props: {
     </div>
   );
 }
-
-/** Something to stand behind the HUD, so light and dark parts both show. */
-const Match = () => (
-  <svg aria-hidden="true" viewBox="0 0 1120 480" preserveAspectRatio="xMidYMid slice">
-    <path d="M0 0h1120v480H0z" fill="#98a6a2" />
-    <path d="M0 250L150 190 260 205 380 150 520 215 700 170 830 200 960 160 1120 220V480H0z" fill="#7f8e89" />
-    <path d="M0 290h1120v190H0z" fill="#77705c" />
-    <path d="M420 480L530 290h60l150 190z" fill="#878068" />
-    <path d="M160 130h210v190H160z" fill="#6d5c4c" />
-    <path d="M145 132L265 70l120 62z" fill="#4f443a" />
-    <path d="M215 210h90v110h-90z" fill="#39322b" />
-    <path d="M740 160h230v170H740z" fill="#62706f" />
-    <path d="M740 160h230v16H740z" fill="#4a5654" />
-    <path d="M765 205h46v34h-46zM832 205h46v34h-46zM899 205h46v34h-46z" fill="#343a39" />
-  </svg>
-);
 
 const PLAIN = { tint: null, stretched: true, tiled: false, corners: null };
 

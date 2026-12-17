@@ -167,7 +167,12 @@ export class Scene {
     const hits = this.visible()
       .filter((e) => (e.by_game ? this.onEdge(e, x, y) : e.parent || this.parts(e.id).length === 0) && contains(e.area, x, y))
       // The smallest is the most specific. On a tie, the one drawn last is on top.
-      .sort((a, b) => size(a.area) - size(b.area) || this.order(b) - this.order(a));
+      .sort(
+        (a, b) =>
+          size(a.area) - size(b.area) ||
+          // For things over the whole screen, people mean the backdrop.
+          (this.covers(a) && this.covers(b) ? this.order(a) - this.order(b) : this.order(b) - this.order(a)),
+      );
     const hit = hits[0];
     if (!hit) return null;
     const group = this.groupOf(hit);
@@ -193,6 +198,11 @@ export class Scene {
     const long = e.name.length * 13 + 28;
     const start = left + { left: 0, center: (w - long) / 2, right: w - long }[this.label(e)];
     return y < top + 46 && x >= start && x < start + long;
+  }
+
+  /** Whether it takes up the whole screen, like a backdrop. */
+  covers({ area: [x, y, w, h] }: Element): boolean {
+    return x <= 0 && y <= 0 && x + w >= this.width && y + h >= this.height;
   }
 
   private order(e: Element): number {

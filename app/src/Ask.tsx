@@ -64,11 +64,19 @@ export function Ask({ title, children, careful, action, onAction, other, cancel 
   );
 }
 
+interface AskWordsProps {
+  title: string;
+  /** What it says already, if this changes something. */
+  old?: string;
+  onWords: (words: string) => void;
+  onCancel: () => void;
+}
+
 /** Asks for something short to show on screen. */
-export function AskWords({ group, onWords, onCancel }: { group: string; onWords: (words: string) => void; onCancel: () => void }) {
-  const [words, setWords] = useState('');
+export function AskWords({ title, old = '', onWords, onCancel }: AskWordsProps) {
+  const [words, setWords] = useState(old);
   return (
-    <Ask title={`Add words to ${group}`} action="Add" onAction={() => words.trim() && onWords(words.trim())} onCancel={onCancel}>
+    <Ask title={title} action={old ? 'Change' : 'Add'} onAction={() => words.trim() && onWords(words.trim())} onCancel={onCancel}>
       <TextField label="Words" placeholder="Good luck!" value={words} onChange={setWords} />
     </Ask>
   );

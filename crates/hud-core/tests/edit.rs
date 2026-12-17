@@ -9,7 +9,7 @@ use common::Folder;
 use hud_core::edit::{Change, ChangeError};
 use hud_core::save::{self, Backups, SaveError};
 use hud_core::view::{describe, Element, Kind, Request, View};
-use hud_core::{Game, Hud, Moment, Owner, Picture};
+use hud_core::{Clip, Game, Hud, Moment, Owner, Picture};
 
 const FILES: &[(&str, &str)] = &[
     ("tf/gameinfo.txt", ""),
@@ -546,7 +546,7 @@ fn pictures_can_be_added_and_taken_out() {
             area: [40.0, 400.0, 60.0, 30.0],
             words: String::new(),
             name: "My Logo.png".into(),
-            picture: Some(red()),
+            picture: Some(red().into()),
         },
     );
     let view = look(&hud, false);
@@ -594,6 +594,132 @@ fn words_can_be_added() {
     let added = find(&view, "MyWords1");
     assert!(hud.text(HEALTH).unwrap().contains("\"Hello\""));
     assert_eq!(added.area, [40, 400, 60, 30]);
+}
+
+/// The same files, and some for things that stand on their own.
+const OPEN: &[(&str, &str)] = &[
+    (
+        "tf/scripts/hudlayout.res",
+        "r\n{\n\tHudMatchStatus\n\t{\n\t\twide\tf0\n\t\ttall\tf0\n\t}\n\
+         \tHudPlayerStatus\n\t{\n\t\twide\tf0\n\t\ttall\t480\n\t}\n}\n",
+    ),
+    (
+        "tf/resource/ui/hudmatchstatus.res",
+        "r\n{\n\tRoundSign\n\t{\n\t\tControlName\tPanel\n\t\tzpos\t3\n\t\twide\t50\n\t}\n}\n",
+    ),
+    (
+        "tf/resource/ui/teammenu.res",
+        "r\n{\n\tMenuBG\n\t{\n\t\tControlName\tCModelPanel\n\t\txpos\t0\n\t\typos\t0\n\
+         \t\twide\tf0\n\t\ttall\tf0\n\t\tvisible\t1\n\t\tmodel\n\t\t{\n\
+         \t\t\tmodelname\tmodels/a.mdl\n\t\t}\n\t}\n}\n",
+    ),
+];
+
+fn moving() -> Clip {
+    let blue = Picture {
+        pixels: vec![[0, 0, 255, 255]; 100],
+        ..red()
+    };
+    Clip {
+        frames: vec![red(), blue],
+        rate: 12.5,
+    }
+}
+
+#[test]
+fn things_can_stand_on_their_own() {
+    let files: Vec<_> = FILES[..1]
+        .iter()
+        .chain(&FILES[2..])
+        .chain(OPEN)
+        .copied()
+        .collect();
+    let folder = Folder::new("free", &files);
+    let mut hud = mine(&folder);
+    for (words, area) in [
+        ("Hello", [540.0, 20.0, 60.0, 30.0]),
+        ("", [300.0, 200.0, 30.0, 30.0]),
+    ] {
+        let change = Change::Add {
+            id: String::new(),
+            area,
+            words: words.into(),
+            name: "ball.gif".into(),
+            picture: Some(moving()),
+        };
+        do_it(&mut hud, change);
+    }
+    let view = look(&hud, false);
+    let added = find(&view, "MyWords1");
+    assert_eq!((added.area, &added.parent), ([540, 20, 60, 30], &None));
+    assert!(view.main.contains(&added.id));
+    let text = hud.text("resource/ui/hudmatchstatus.res").unwrap();
+    assert!(
+        text.contains("\"r100\"") && text.contains("\"c-20\""),
+        "{text}"
+    );
+
+    // It moves, and the picture in it stays where it was.
+    shift(&mut hud, "MyWords1", -10, 5, false);
+    assert_eq!(area(&hud, "MyWords1"), [530, 25, 60, 30]);
+    assert_eq!(area(&hud, "MyPicture1"), [300, 200, 30, 30]);
+
+    let view = look(&hud, false);
+    let picture = find(&view, "MyPicture1");
+    let clip = hud.clip(&picture.picture.as_ref().unwrap().name).unwrap();
+    assert_eq!((clip.frames.len(), clip.rate), (2, 12.5));
+    assert!(clip.frames[1].pixels[0][2] > 240);
+
+    // The picture was added last, so it starts in front.
+    let place = |hud: &Hud, raw: &str| look(hud, false).elements.iter().position(|e| e.raw == raw);
+    assert!(place(&hud, "MyPicture1") > place(&hud, "MyWords1"));
+    let id = picture.id.clone();
+    do_it(&mut hud, Change::Stack { id, front: false });
+    assert!(place(&hud, "MyPicture1") < place(&hud, "MyWords1"));
+    let id = id_of(&hud, "MyPicture1");
+    do_it(&mut hud, Change::Stack { id, front: true });
+    assert!(place(&hud, "MyPicture1") > place(&hud, "MyWords1"));
+}
+
+#[test]
+fn a_picture_can_take_over_from_a_model() {
+    let files: Vec<_> = FILES[..1]
+        .iter()
+        .chain(&FILES[2..])
+        .chain(OPEN)
+        .copied()
+        .collect();
+    let folder = Folder::new("backdrop", &files);
+    let mut hud = mine(&folder);
+    let on = Request {
+        kind: Kind::TeamSelect,
+        ..request(true)
+    };
+    let shows = |hud: &Hud, raw: &str| {
+        let view = describe(hud, on).unwrap();
+        let found = view.elements.iter().find(|e| e.raw == raw);
+        let hidden = |e: &Element| {
+            e.settings
+                .iter()
+                .any(|s| s.key == "visible" && s.value == "0")
+        };
+        found.map(|e| (e.area, !hidden(e)))
+    };
+    let whole = [0, 0, 640, 480];
+    assert_eq!(shows(&hud, "MenuBG"), Some((whole, true)));
+    let change = Change::Picture {
+        id: "team/menubg".into(),
+        name: "x.png".into(),
+        picture: Some(red().into()),
+    };
+    hud.change(on, &change, "").unwrap();
+    assert_eq!(shows(&hud, "MenuBG"), Some((whole, false)));
+    assert_eq!(shows(&hud, "MyPicture1"), Some((whole, true)));
+    // Taking it out brings the model back.
+    let id = "team/mypicture1".into();
+    hud.change(on, &Change::Remove { id }, "").unwrap();
+    assert_eq!(shows(&hud, "MenuBG"), Some((whole, true)));
+    assert_eq!(shows(&hud, "MyPicture1"), None);
 }
 
 #[test]

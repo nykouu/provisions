@@ -16,7 +16,7 @@ const SKY: Colour = [104, 112, 106, 255];
 const MARK: Colour = [40, 36, 32, 255];
 
 /// Draws what can be seen on a screen, as a PNG.
-pub(crate) fn png(hud: &Hud, view: &View, width: u32, height: u32) -> Option<Vec<u8>> {
+pub fn png(hud: &Hud, view: &View, width: u32, height: u32) -> Option<Vec<u8>> {
     let mut canvas = Canvas {
         hud,
         image: RgbaImage::from_pixel(width, height, Rgba(SKY)),

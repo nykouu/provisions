@@ -12,7 +12,7 @@ fontdb = "0.24.0"
 hud-assets = { path = "../hud-assets" }
 hud-kv = { path = "../hud-kv" }
 hud-layout = { path = "../hud-layout" }
-image = { version = "0.25.6", default-features = false, features = ["png", "jpeg", "webp"] }
+image = { version = "0.25.6", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 serde = { version = "1", features = ["derive"] }
 ttf-parser = "0.25.1"
 

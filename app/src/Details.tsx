@@ -12,8 +12,9 @@ interface Props {
   /** Changes with the same label are undone together. */
   onChange: (change: Change, label?: string) => void;
   onPicture: (e: Element) => void;
-  onAddPicture: (e: Element) => void;
-  onAddWords: (e: Element) => void;
+  /** Adds to a group, or on its own if there's none. */
+  onAddPicture: (e: Element | null) => void;
+  onAddWords: (e: Element | null) => void;
   onFont: (e: Element) => void;
   /** Whether it's someone's own HUD, not the default one. */
   custom: boolean;
@@ -27,7 +28,23 @@ const fileName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 export function Details(props: Props) {
   const { scene, choice, onSelect, onOpenFile, onChange, custom, advanced, onAdvanced } = props;
   if (!choice) {
-    return <p className="empty">Click anything on the screen to change it. Drag to move it.</p>;
+    return (
+      <div className="details">
+        <p className="empty">Click anything on the screen to change it. Drag to move it, or right-click for more.</p>
+        <section>
+          <h2 className="hk-label">Add something new</h2>
+          <div className="pair">
+            <Button kind="plate" icon="image" onClick={() => props.onAddPicture(null)}>
+              Picture
+            </Button>
+            <Button kind="plate" icon="text" onClick={() => props.onAddWords(null)}>
+              Words
+            </Button>
+          </div>
+          <p className="muted">Pictures can move: GIF, APNG and WebP work too.</p>
+        </section>
+      </div>
+    );
   }
   const { id, source } = choice;
   const group = scene.groupOf(choice);
@@ -147,7 +164,7 @@ export function Details(props: Props) {
           </Button>
         </section>
       )}
-      {!(choice.by_game && group === choice) && (
+      {!(group === choice && (choice.by_game || everything.length === 0)) && (
         <section>
           <h2 className="hk-label">Add to {group === choice && choice.parent === null ? choice.name : group.name}</h2>
           <div className="pair">

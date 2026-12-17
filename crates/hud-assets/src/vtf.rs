@@ -13,6 +13,24 @@ pub struct Picture {
     pub pixels: Vec<[u8; 4]>,
 }
 
+/// A picture that may move.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Clip {
+    /// The pictures it goes through, all the same size. There's always one.
+    pub frames: Vec<Picture>,
+    /// How many of them to show each second.
+    pub rate: f32,
+}
+
+impl From<Picture> for Clip {
+    fn from(picture: Picture) -> Self {
+        Self {
+            frames: vec![picture],
+            rate: 0.0,
+        }
+    }
+}
+
 /// Why a picture couldn't be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VtfError {
@@ -42,6 +60,32 @@ const BIGGEST: usize = 2048;
 
 /// Reads the first frame of a `.vtf` file.
 pub fn read_vtf(bytes: &[u8]) -> Result<Picture, VtfError> {
+    read(bytes, BIGGEST, 1)?.pop().ok_or(VtfError::CutShort)
+}
+
+/// Reads every frame of a `.vtf` file. Files hold smaller copies of their
+/// pictures, and those are used if there are too many pixels otherwise.
+pub fn read_vtf_frames(bytes: &[u8], most_pixels: usize) -> Result<Vec<Picture>, VtfError> {
+    let side = |at: usize| {
+        let b = bytes.get(at..at + 2).ok_or(VtfError::CutShort)?;
+        Ok(usize::from(u16::from_le_bytes([b[0], b[1]])).max(1))
+    };
+    let (width, height, frames) = (side(16)?, side(18)?, side(24)?);
+    if frames == 1 {
+        return Ok(vec![read_vtf(bytes)?]);
+    }
+    let mut biggest = width.max(height).min(BIGGEST);
+    while biggest > 1 && {
+        let shrink = width.max(height).div_ceil(biggest);
+        (width / shrink) * (height / shrink) * frames > most_pixels
+    } {
+        biggest /= 2;
+    }
+    read(bytes, biggest, frames)
+}
+
+/// Reads some frames, at a size that isn't bigger than asked if there is one.
+fn read(bytes: &[u8], biggest: usize, wanted_frames: usize) -> Result<Vec<Picture>, VtfError> {
     let word = |at: usize| -> Result<u32, VtfError> {
         let b = bytes.get(at..at + 4).ok_or(VtfError::CutShort)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
@@ -80,21 +124,26 @@ pub fn read_vtf(bytes: &[u8]) -> Result<Picture, VtfError> {
     // Smallest first, with every frame of one size before the next size.
     let side = |full: usize, mip: usize| (full >> mip).max(1);
     let wanted = (0..mips)
-        .find(|&mip| side(width, mip).max(side(height, mip)) <= BIGGEST)
+        .find(|&mip| side(width, mip).max(side(height, mip)) <= biggest)
         .unwrap_or(mips - 1);
     for mip in (wanted + 1)..mips {
         start += format.bytes(side(width, mip), side(height, mip)) * frames;
     }
     let (width, height) = (side(width, wanted), side(height, wanted));
-    let data = bytes
-        .get(start..)
-        .and_then(|rest| rest.get(..format.bytes(width, height)))
-        .ok_or(VtfError::CutShort)?;
-    Ok(Picture {
-        width,
-        height,
-        pixels: format.unpack(data, width, height),
-    })
+    let size = format.bytes(width, height);
+    (0..wanted_frames.min(frames))
+        .map(|frame| {
+            let data = bytes
+                .get(start + size * frame..)
+                .and_then(|rest| rest.get(..size))
+                .ok_or(VtfError::CutShort)?;
+            Ok(Picture {
+                width,
+                height,
+                pixels: format.unpack(data, width, height),
+            })
+        })
+        .collect()
 }
 
 /// How pixels are stored.

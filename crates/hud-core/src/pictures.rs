@@ -1,6 +1,6 @@
 //! Finds the pictures that layout files name, and draws them as the game would.
 
-use hud_assets::{read_vtf, Picture};
+use hud_assets::{read_vtf, read_vtf_frames, Clip, Cover, Model, Picture, Pose};
 use hud_kv::Document;
 use hud_layout::merge::Files;
 use hud_layout::units::decimal;
@@ -8,10 +8,37 @@ use hud_layout::units::decimal;
 use crate::Hud;
 
 impl Hud {
-    /// The picture a layout file calls by this name.
+    /// The picture a layout file calls by this name, and how it moves if it
+    /// does. Moving ones are made smaller if there's too much of them.
+    pub fn clip(&self, name: &str) -> Option<Clip> {
+        /// Enough for 5 seconds at 256 by 256.
+        const MOST: usize = 10 << 20;
+        let moving = || {
+            let material = Material::load(self, &tidy("vgui", name)?)?;
+            let rate = material
+                .rate()
+                .filter(|_| !material.is_on("$distancealpha"))?;
+            let texture = tidy("", &material.value("$basetexture")?)?;
+            let bytes = self.read(&format!("materials/{texture}.vtf"))?;
+            let frames = read_vtf_frames(&bytes, MOST).ok()?;
+            (frames.len() > 1).then_some(Clip { frames, rate })
+        };
+        if !name.contains(':') {
+            if let Some(clip) = moving() {
+                return Some(clip);
+            }
+        }
+        self.picture(name).map(Clip::from)
+    }
+
+    /// The picture a layout file calls by this name. For a moving one, that's
+    /// how it starts.
     pub fn picture(&self, name: &str) -> Option<Picture> {
         if let Some(icon) = name.strip_prefix("icon:") {
             return self.icon(icon);
+        }
+        if let Some(model) = name.strip_prefix(MODEL) {
+            return self.model(model);
         }
         let material = Material::load(self, &tidy("vgui", name)?)?;
         let picture = self.texture(&material, "$basetexture")?;
@@ -46,10 +73,104 @@ impl Hud {
         })
     }
 
+    /// A 3D model, drawn as [`model_name`] says.
+    fn model(&self, name: &str) -> Option<Picture> {
+        let mut parts = name.split('|');
+        let path = parts.next()?;
+        let numbers: Vec<f32> = parts.map(|n| n.parse().ok()).collect::<Option<_>>()?;
+        let &[view, tilt, turn, roll, far, left, high, skin, width, height] = &numbers[..] else {
+            return None;
+        };
+        let file = |end: &str| self.read(&format!("{path}.{end}"));
+        let model = Model::read(&file("mdl")?, &file("vvd")?, &file("dx90.vtx")?)?;
+        let covers: Vec<Option<Cover>> = model
+            .materials()
+            .iter()
+            .map(|names| {
+                let material = names
+                    .iter()
+                    .find_map(|name| Material::load(self, &tidy("", name)?))?;
+                // Glows are only there for a moment.
+                if material.is_on("$additive") {
+                    return None;
+                }
+                Some(Cover {
+                    picture: self.texture(&material, "$basetexture")?,
+                    clear: material.is_on("$translucent") || material.is_on("$alphatest"),
+                    // The game only has a dim light from all sides in menus.
+                    light: if material.kind().contains("unlit") {
+                        1.0
+                    } else {
+                        0.66
+                    },
+                })
+            })
+            .collect();
+        if covers.iter().all(Option::is_none) {
+            return None;
+        }
+        let pose = Pose {
+            origin: [far, left, high],
+            angles: [tilt, turn, roll],
+            view,
+            skin: skin as usize,
+        };
+        let side = |length: f32| length.clamp(1.0, 1280.0) as usize;
+        Some(model.draw(&covers, &pose, side(width), side(height)))
+    }
+
+    /// Whether every file is there for a model that [`model_name`] named.
+    pub(crate) fn has_model(&self, name: &str) -> bool {
+        let path = name.trim_start_matches(MODEL);
+        let path = path.split('|').next().unwrap_or_default();
+        ["mdl", "vvd", "dx90.vtx"]
+            .iter()
+            .all(|end| self.owner(&format!("{path}.{end}")).is_some())
+    }
+
     fn texture(&self, material: &Material, key: &str) -> Option<Picture> {
         let name = tidy("", &material.value(key)?)?;
         read_vtf(&self.read(&format!("materials/{name}.vtf"))?).ok()
     }
+}
+
+/// What the names of 3D models start with.
+const MODEL: &str = "model:";
+
+/// A name that [`Hud::picture`] takes for a model in a place of some size, if
+/// the panel there says enough about it.
+pub(crate) fn model_name(panel: &hud_layout::Panel) -> Option<String> {
+    let value = |key: &str| {
+        let found = panel
+            .model
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key));
+        found.map(|(_, value)| value.as_str())
+    };
+    let path = tidy("", value("modelname")?)?;
+    let path = path.strip_suffix(".mdl")?;
+    let number = |key: &str, usual: f32| value(key).map_or(usual, decimal);
+    let view = panel.setting("fov").map_or(54.0, decimal);
+    let (width, height) = (panel.rect.width, panel.rect.height);
+    if width <= 0 || height <= 0 || path.contains('|') {
+        return None;
+    }
+    // Large ones are drawn smaller, and stretched.
+    let shrink = (1280.0 / width.max(height) as f32).min(1.0);
+    let numbers = [
+        view,
+        number("angles_x", 0.0),
+        number("angles_y", 0.0),
+        number("angles_z", 0.0),
+        number("origin_x", 110.0),
+        number("origin_y", 5.0),
+        number("origin_z", 5.0),
+        number("skin", 0.0).max(0.0),
+        (width as f32 * shrink).round(),
+        (height as f32 * shrink).round(),
+    ];
+    let numbers = numbers.map(|n| format!("|{n}")).concat();
+    Some(format!("{MODEL}{path}{numbers}"))
 }
 
 /// Works out a name that may climb out of its folder, like `../hud/cross`.
@@ -80,6 +201,22 @@ impl Material {
     fn value(&self, key: &str) -> Option<String> {
         let root = self.0.roots().next()?;
         Some(self.0.value(self.0.child(root, key)?)?.into_owned())
+    }
+
+    /// What kind of material it is, in small letters.
+    fn kind(&self) -> String {
+        let root = self.0.roots().next();
+        root.map_or(String::new(), |root| self.0.key(root).to_ascii_lowercase())
+    }
+
+    /// How many frames it shows each second, if it moves.
+    fn rate(&self) -> Option<f32> {
+        let root = self.0.roots().next()?;
+        let proxies = self.0.child(root, "Proxies")?;
+        let moves = self.0.child(proxies, "AnimatedTexture")?;
+        let rate = self.0.child(moves, "animatedTextureFrameRate");
+        let rate = rate.and_then(|rate| self.0.value(rate));
+        Some(rate.map_or(15.0, |rate| decimal(&rate))).filter(|&rate| rate > 0.0)
     }
 
     fn number(&self, key: &str, default: f32) -> f32 {

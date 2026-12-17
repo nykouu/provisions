@@ -187,6 +187,8 @@ pub struct Panel {
     pub blocks: Vec<Block>,
     /// Every value that applies to it.
     pub settings: Vec<Setting>,
+    /// What it says about the 3D model it shows, if it does.
+    pub model: Vec<(String, String)>,
     /// Whether the game's code decides where it goes.
     pub fixed: bool,
     pin: Option<Pin>,
@@ -452,6 +454,16 @@ impl Scene {
             inside,
         });
         panel.apply_settings(block, source);
+        if let Some(model) = block.get("model") {
+            let values = model
+                .entries()
+                .iter()
+                .filter_map(|entry| match &entry.body {
+                    Body::Value(value) => Some((entry.key.clone(), value.clone())),
+                    Body::Block(_) => None,
+                });
+            panel.model = values.collect();
+        }
 
         if panel.control.as_deref().is_none_or(is_container) {
             self.apply_blocks(id, block.entries(), source, false);
@@ -519,6 +531,7 @@ impl Panel {
             z: 0,
             blocks: Vec::new(),
             settings: Vec::new(),
+            model: Vec::new(),
             fixed: false,
             pin: None,
         }

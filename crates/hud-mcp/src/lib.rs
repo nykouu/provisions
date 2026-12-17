@@ -4,7 +4,7 @@
 //! whoever calls it: [`link`] covers a program that an AI app starts, which
 //! passes everything on to the editor's window if that's open.
 
-mod draw;
+pub mod draw;
 pub mod link;
 mod tools;
 

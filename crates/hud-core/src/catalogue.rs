@@ -315,7 +315,7 @@ const BLANKS: &[(&str, &str)] = &[
     ("defenses", "1"),
     ("descriptionlabel", "Time to beat"),
     ("destruction", "1"),
-    ("detailslabel", "BLU captured every point"),
+    ("detailslabel", "Winning capture: You"),
     ("dominations", "1"),
     ("gametype", "Control Points"),
     ("headshots", "0"),
@@ -467,6 +467,11 @@ pub(crate) const MENU_SOMETIMES: &[&str] = &[
 /// but the main HUD's listed parts and the menu.
 pub(crate) const SOMETIMES: &[&str] = &[
     "ActiveTimerBG",
+    // Only in matches between groups of friends.
+    "BlueLeaderAvatar",
+    "BlueLeaderAvatarBG",
+    "RedLeaderAvatar",
+    "RedLeaderAvatarBG",
     "BuildingStatusHealthImageBG",
     "Icon_Sentry_2",
     "Icon_Sentry_3",
@@ -512,6 +517,11 @@ const NAMES: &[(&str, &str)] = &[
     ("TeamMenuAuto", "Random label"),
     ("TeamMenuSpectate", "Spectate label"),
     ("ClassMenuSelect", "Title"),
+    ("MenuBG", "Backdrop"),
+    ("autodoor", "Random door"),
+    ("bluedoor", "BLU door"),
+    ("reddoor", "RED door"),
+    ("spectate", "Television"),
     ("heavyweapons", "Heavy"),
     ("random", "Random class"),
     ("ShadedBar", "Bottom bar"),
