@@ -502,19 +502,19 @@ fn only_one_hud_at_a_time() {
 #[test]
 fn a_hud_from_elsewhere_is_copied_in() {
     let folder = Folder::new("install", FILES);
-    let elsewhere = folder.0.join("downloads/Mine");
+    let elsewhere = folder.0.join("downloads/Theirs");
     fs::create_dir_all(elsewhere.join("Resource/UI")).unwrap();
     fs::write(elsewhere.join("Resource/UI/A.res"), "new").unwrap();
     let mut hud = Hud::open(Game::open(&folder.0).unwrap(), &elsewhere).unwrap();
     assert!(!hud.is_installed());
     let first = hud.install(&backups(&folder), "now").unwrap();
-    assert_eq!(first, folder.0.join("tf/custom/mine"));
+    assert_eq!(first, folder.0.join("tf/custom/theirs"));
     assert!(first.join("resource/ui/a.res").is_file());
     // A second time, the one that was there is kept.
     fs::write(first.join("extra.txt"), "x").unwrap();
     hud.install(&backups(&folder), "now").unwrap();
     assert!(!first.join("extra.txt").exists());
-    assert!(folder.0.join("backups/mine/now/extra.txt").is_file());
+    assert!(folder.0.join("backups/theirs/now/extra.txt").is_file());
 }
 
 fn red() -> Picture {
