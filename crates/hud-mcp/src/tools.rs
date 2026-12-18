@@ -78,7 +78,7 @@ pub(crate) fn list() -> Value {
             "Opens a HUD to look at or change. Use one of the names from list_huds, or \"default\" to start a new HUD from TF2's own.",
             false, json!({ "name": { "type": "string" } }), &["name"], edits.clone()
         ),
-        tool("see_screen", "See a screen", "Draws a screen of the open HUD as a picture. Things the game fills in by itself are outlined with their name.", true, json!({}), &[], reads.clone()),
+        tool("see_screen", "See a screen", "Draws a screen of the open HUD as an image. Things the game fills in by itself are outlined with their name.", true, json!({}), &[], reads.clone()),
         tool(
             "list_elements", "List elements",
             "Lists what's on a screen: id, name, and place as [left, top, width, height] in pixels. Indented ones are inside the one above. Moving a group moves everything in it.",
@@ -108,18 +108,18 @@ pub(crate) fn list() -> Value {
         ),
         tool("set_value", "Set a raw value", "Sets one raw value of an element, such as fgcolor, zpos, visible or labelText.", true, json!({ "id": id, "key": { "type": "string" }, "value": { "type": "string" } }), &["id", "key", "value"], edits.clone()),
         tool(
-            "set_picture", "Change a picture",
+            "set_image", "Change an image",
             "Makes an element show a PNG, JPEG, WebP or GIF from this computer. It's converted for TF2 and keeps its shape, and moving ones keep moving. On a 3D backdrop, it takes the backdrop's place.",
-            true, json!({ "id": id, "path": { "type": "string", "description": "Full path of the picture." } }), &["id", "path"], edits.clone()
+            true, json!({ "id": id, "path": { "type": "string", "description": "Full path of the image." } }), &["id", "path"], edits.clone()
         ),
         tool(
-            "add_element", "Add a picture or words",
-            "Adds a picture or some words. Give either path or words. Without a group, it stands on its own. With one, it moves along with it, but TF2 only draws what's inside the group's own box, so check with see_screen.",
+            "add_element", "Add an image or text",
+            "Adds an image or some text. Give either path or text. Without a group, it stands on its own. With one, it moves along with it, but TF2 only draws what's inside the group's own box, so check with see_screen.",
             true, json!({
                 "group": { "type": "string", "description": "The id of an element to add it beside. Leave it out for something that stands on its own." },
                 "left": { "type": "number" }, "top": { "type": "number" },
                 "new_width": { "type": "number" }, "new_height": { "type": "number" },
-                "path": { "type": "string" }, "words": { "type": "string" }
+                "path": { "type": "string" }, "text": { "type": "string" }
             }), &["left", "top", "new_width", "new_height"], edits.clone()
         ),
         tool(
@@ -136,10 +136,10 @@ pub(crate) fn list() -> Value {
         ),
         tool(
             "set_colour", "Change a colour",
-            "Sets a colour of an element: its letters, its background, or a tint that its picture is multiplied by.",
+            "Sets a colour of an element: its letters, its background, or a tint that its image is multiplied by.",
             true, json!({
                 "id": id,
-                "part": { "type": "string", "enum": ["letters", "background", "picture"] },
+                "part": { "type": "string", "enum": ["letters", "background", "image"] },
                 "red": { "type": "integer" }, "green": { "type": "integer" }, "blue": { "type": "integer" },
                 "opacity": { "type": "integer", "description": "From 0 to 255. Solid if left out." }
             }), &["id", "part", "red", "green", "blue"], edits.clone()
@@ -429,7 +429,7 @@ fn add_lines(view: &View, e: &Element, depth: usize, hidden: bool, lines: &mut V
         );
     }
     if let Some(picture) = &e.picture {
-        line += &format!(" | picture {}", picture.name);
+        line += &format!(" | image {}", picture.name);
     }
     for (is, note) in [
         (!e.shown, "hidden now"),
@@ -527,12 +527,11 @@ fn list_fonts(hud: &mut Option<Hud>) -> Answer {
 fn picture(path: &str) -> Result<(String, hud_core::Clip), String> {
     const MOST: u64 = 64 * 1024 * 1024;
     let path = PathBuf::from(path);
-    let size =
-        fs::metadata(&path).map_err(|error| format!("The picture can't be read: {error}."))?;
+    let size = fs::metadata(&path).map_err(|error| format!("The image can't be read: {error}."))?;
     if !size.is_file() || size.len() > MOST {
-        return Err("That isn't a picture, or it's too big.".to_owned());
+        return Err("That isn't an image, or it's too big.".to_owned());
     }
-    let bytes = fs::read(&path).map_err(|error| format!("The picture can't be read: {error}."))?;
+    let bytes = fs::read(&path).map_err(|error| format!("The image can't be read: {error}."))?;
     let picture = assets::read_picture(&bytes).map_err(|error| error.to_string())?;
     Ok((title(&path), picture))
 }
@@ -589,7 +588,7 @@ fn to_change(name: &str, arguments: &Value) -> Option<Result<Change, String>> {
         "reset_element" => read(arguments).map(|Id { id }| Change::Reset { id }),
         "stack_element" => read(arguments).map(|Stack { id, front }| Change::Stack { id, front }),
         "remove_element" => read(arguments).map(|Id { id }| Change::Remove { id }),
-        "set_picture" => read(arguments).and_then(|With { id, path }| {
+        "set_image" | "set_picture" => read(arguments).and_then(|With { id, path }| {
             let (name, picture) = picture(&path)?;
             Ok(Change::Picture {
                 id,
@@ -599,14 +598,14 @@ fn to_change(name: &str, arguments: &Value) -> Option<Result<Change, String>> {
         }),
         "add_element" => read(arguments).and_then(|new: New| {
             let area = [new.left, new.top, new.new_width, new.new_height];
-            let words = new.words.unwrap_or_default();
+            let words = new.text.unwrap_or_default();
             let (name, picture) = match &new.path {
                 Some(path) if words.is_empty() => {
                     let (name, picture) = picture(path)?;
                     (name, Some(picture))
                 }
                 _ if !words.is_empty() => (String::new(), None),
-                _ => return Err("Give either path or words.".to_owned()),
+                _ => return Err("Give either path or text.".to_owned()),
             };
             Ok(Change::Add {
                 id: new.group,
@@ -696,7 +695,8 @@ struct New {
     new_width: f64,
     new_height: f64,
     path: Option<String>,
-    words: Option<String>,
+    #[serde(alias = "words")]
+    text: Option<String>,
 }
 
 #[derive(Deserialize)]

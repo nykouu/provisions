@@ -213,7 +213,7 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
     if (path) newPicture(e, path, at);
   };
   const addWords = (e: api.Element | null, at: [number, number] | null = null) =>
-    setAsking({ what: 'words', of: e, at, title: e ? `Add words to ${scene!.groupOf(e).name}` : 'Add words' });
+    setAsking({ what: 'words', of: e, at, title: e ? `Add text to ${scene!.groupOf(e).name}` : 'Add text' });
   const usePicture = (e: api.Element, path: string) => {
     // A picture takes the place of a 3D backdrop, as something new.
     if (e.picture?.name.startsWith('model:')) expectNew();
@@ -229,8 +229,8 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
   /** What a right click offers. */
   const menuFor = (e: api.Element | undefined, spot: Spot['screen'] | null): Item[][] => {
     const fresh: Item[] = [
-      { label: spot ? 'Add a picture here' : 'Add a picture', onPick: () => void addPicture(null, spot ?? undefined) },
-      { label: spot ? 'Add words here' : 'Add words', onPick: () => addWords(null, spot) },
+      { label: spot ? 'Add an image here' : 'Add an image', onPick: () => void addPicture(null, spot ?? undefined) },
+      { label: spot ? 'Add text here' : 'Add text', onPick: () => addWords(null, spot) },
     ];
     const history: Item[] = [
       { label: 'Undo', keys: 'Ctrl Z', disabled: !status.can_undo, onPick: () => void undo() },
@@ -241,12 +241,12 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
     const written = e.settings.find((s) => s.key.toLowerCase() === 'labeltext')?.value ?? '';
     const own: Item[] = [];
     if (canChangePicture(e)) {
-      own.push({ label: e.added ? 'Change the picture' : 'Use your own picture', onPick: () => void changePicture(e) });
+      own.push({ label: e.added ? 'Change the image' : 'Use your own image', onPick: () => void changePicture(e) });
     };
     if (e.text && !e.locked && scene.parts(e.id).length === 0) {
       // Where the game writes something, words of your own wouldn't last.
       if (written && !written.includes('%')) {
-        own.push({ label: 'Change the words', onPick: () => setAsking({ what: 'reword', id: e.id, old: e.text!.words }) });
+        own.push({ label: 'Change the text', onPick: () => setAsking({ what: 'reword', id: e.id, old: e.text!.words }) });
       }
       own.push({ label: 'Change the font', onPick: () => openFont(e) });
     }
@@ -278,7 +278,7 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
     const path = paths.find((p) => api.PICTURES.includes(p.slice(p.lastIndexOf('.') + 1).toLowerCase()));
     if (asking) return;
     const at = locate.current?.(x, y) ?? null;
-    if (!path) setError('Only pictures can be dropped here: PNG, JPEG, WebP or GIF.');
+    if (!path) setError('Only images can be dropped here: PNG, JPEG, WebP or GIF.');
     else if (choice && at && canChangePicture(choice) && isIn(at, choice.area)) usePicture(choice, path);
     else newPicture(null, path, at);
   };
@@ -551,7 +551,7 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
       )}
       {asking?.what === 'reword' && (
         <AskWords
-          title="Change the words"
+          title="Change the text"
           old={asking.old}
           onWords={(value) => {
             void change({ do: 'set', id: asking.id, key: 'labelText', value });

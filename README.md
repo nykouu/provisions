@@ -13,7 +13,7 @@ TF2. New HUDs start from the default one.
 | `app` | The app: a [Tauri](https://tauri.app) window with a React interface. |
 | `crates/hud-core` | Finds TF2, opens a HUD, describes what's on each screen, and changes it safely. |
 | `crates/hud-kv` | Reads and writes `.res` files. Edits change only the bytes they need to. |
-| `crates/hud-assets` | Reads TF2's archives and pictures from the player's copy of the game. Never writes there. |
+| `crates/hud-assets` | Reads TF2's archives and images from the player's copy of the game. Never writes there. |
 | `crates/hud-layout` | Works out where everything sits on screen, at any size and in compact mode. |
 | `crates/hud-mcp` | Lets AI apps look at a HUD and change it. |
 | `tools/hud-check` | Opens every layout file in a HUD and checks that saving is safe. |
@@ -95,7 +95,7 @@ console are reported as missing.
 - **Drag the yellow corner**, or use Smaller and Bigger, to resize.
 - **Type exact numbers** for an element's place and size, and for its letters in
   pixels. Arrow keys in a box go up and down, and Shift goes ten times as far.
-- **Colour** opens a picker for letters, backgrounds and picture tints, with RGB,
+- **Colour** opens a picker for letters, backgrounds and image tints, with RGB,
   opacity and hex values.
 - **Sticks to** decides which side something stays near on other screen shapes.
 - Under **Advanced** are the raw values from the files, which you can type over.
@@ -104,14 +104,16 @@ console are reported as missing.
 - **More screens** has the scoreboard, class select, round results and others.
 - **Change the match** shows the HUD as another class or team, with other numbers,
   or on another kind of map.
-- **Right-click** anything for a menu: use your own picture, change the words or
+- **Settings**, at the top left, has the AI app connection, which TF2 folder to
+  use, what's behind the HUD and what the scroll wheel does.
+- **Right-click** anything for a menu: use your own image, change the text or
   font, bring it to the front, take it out, and more.
-- **Picture** and **Words** add something new. With nothing chosen, it stands on
+- **Image** and **Text** add something new. With nothing chosen, it stands on
   its own. With part of a group chosen, it joins that group and moves with it.
-- **Use your own** replaces a picture, including the 3D backdrops of the team and
-  class select screens. Pictures keep their shape, and can be dropped on the
+- **Use your own** replaces an image, including the 3D backdrops of the team and
+  class select screens. Images keep their shape, and can be dropped on the
   window. Letters can use any font on your computer, which is copied into the HUD.
-- **Pictures can move**: GIF, APNG and WebP become animated TF2 materials, with up
+- **Images can move**: GIF, APNG and WebP become animated TF2 materials, with up
   to 300 frames and at most 512 pixels a side.
 - **Scroll** to zoom in on the pointer, or use Ctrl with + and -. Ctrl 0 shows the
   whole screen again. Drag with the middle button, or hold Space, to look around.
@@ -122,8 +124,8 @@ console are reported as missing.
 ## Using it with AI apps
 
 Provisions is also an [MCP](https://modelcontextprotocol.io) server, so apps like
-Claude can look at a HUD and change it. Choose **Connect an AI app** in the title
-bar for the exact command. For Claude Code it looks like this:
+Claude can look at a HUD and change it. Open **Settings** at the top left, then
+**AI apps**, for the exact command. For Claude Code it looks like this:
 
 ```sh
 claude mcp add provisions -- /path/to/provisions --mcp
@@ -135,9 +137,9 @@ to programs that can read a secret in its private folder. When it's closed or
 hasn't allowed that, the AI app works on the files by itself, with the same
 backups.
 
-It can list and open your HUDs, see a screen as a picture, move and change things,
+It can list and open your HUDs, see a screen as an image, move and change things,
 save, and make TF2 use a HUD. It can't open folders outside TF2, but it can read
-any picture that it's given the path of.
+any image that it's given the path of.
 
 ## How editing stays safe
 
@@ -160,7 +162,7 @@ nothing changes.
 - [x] **1. Layout:** work out where everything sits on screen
 - [x] **2. Viewer:** open a HUD and look around
 - [x] **3. Editing:** the first release
-- [x] **4. Assets:** your own pictures and fonts, a text editor, and more screens
+- [x] **4. Assets:** your own images and fonts, a text editor, and more screens
 - [ ] **5. Coverage:** the remaining screens
 
 ## Licence

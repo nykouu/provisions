@@ -77,7 +77,7 @@ export function AskWords({ title, old = '', onWords, onCancel }: AskWordsProps) 
   const [words, setWords] = useState(old);
   return (
     <Ask title={title} action={old ? 'Change' : 'Add'} onAction={() => words.trim() && onWords(words.trim())} onCancel={onCancel}>
-      <TextField label="Words" placeholder="Good luck!" value={words} onChange={setWords} />
+      <TextField label="Text" placeholder="Good luck!" value={words} onChange={setWords} />
     </Ask>
   );
 }

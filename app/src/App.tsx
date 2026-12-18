@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import * as api from './api';
 import { loadHudFonts, loadMenuFonts } from './fonts';
-import { AskAi } from './AskAi';
-import { Button } from './kit/kit';
 import { forgetPictures } from './pictures';
+import { Settings } from './Settings';
 import { Start } from './Start';
 import { TitleBar } from './TitleBar';
 import { Viewer } from './Viewer';
@@ -32,7 +31,7 @@ export function App() {
   /** Goes up each time a HUD is opened, so nothing is left over from the last. */
   const [session, setSession] = useState(0);
   const [news, setNews] = useState<api.ChangedByAi | null>(null);
-  const [connecting, setConnecting] = useState(false);
+  const [settings, setSettings] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -104,9 +103,13 @@ export function App() {
   return (
     <div className="hk frame-of-window">
       <TitleBar>
-        <Button kind="link" onClick={() => setConnecting(true)}>
-          Connect an AI app
-        </Button>
+        <button type="button" className="settings-button" aria-haspopup="dialog" onClick={() => setSettings(true)}>
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2">
+            <circle cx="10" cy="10" r="2.6" />
+            <path d="M10 1.5v3M10 15.5v3M1.5 10h3M15.5 10h3M4 4l2.1 2.1M13.9 13.9 16 16M4 16l2.1-2.1M13.9 6.1 16 4" />
+          </svg>
+          Settings
+        </button>
       </TitleBar>
       <div className="inside">
         {hud ? (
@@ -115,7 +118,7 @@ export function App() {
           <Start found={found} busy={busy} error={error} onGame={chooseGame} onOpen={open} />
         )}
       </div>
-      {connecting && <AskAi onClose={() => setConnecting(false)} />}
+      {settings && <Settings game={found?.game ?? null} onGame={chooseGame} onClose={() => setSettings(false)} />}
     </div>
   );
 }

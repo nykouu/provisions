@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import type { Area, Colour, Element, Kind, Shown, Words } from './api';
 import { familyOf, fit } from './fonts';
 import roomPicture from './assets/room.webp';
+import { usePreferences } from './preferences';
 import { Icon, SelectionFrame } from './kit/kit';
 import { usePicture } from './pictures';
 import { percent, snap, type Scene } from './scene';
@@ -63,6 +64,7 @@ export function Stage(props: Props) {
   const [space, setSpace] = useState<[width: number, height: number]>([width / 2, height / 2]);
   const [look, setLook] = useState(WHOLE);
   const [holding, setHolding] = useState(false);
+  const { backdrop, wheel } = usePreferences();
   const usual = Math.min(space[0] / width, space[1] / height);
   const scale = usual * look.zoom;
   const [lines, setLines] = useState<[number | undefined, number | undefined]>([undefined, undefined]);
@@ -107,13 +109,20 @@ export function Stage(props: Props) {
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       // Some mice count in lines and some in pixels.
-      const pixels = e.deltaY * (e.deltaMode === 1 ? 33 : 1);
+      const lines = e.deltaMode === 1 ? 33 : 1;
+      if (wheel === 'ctrl' && !e.ctrlKey) {
+        // Some mice turn Shift into sideways scrolling by themselves.
+        const [across, down] = e.shiftKey && !e.deltaX ? [e.deltaY, 0] : [e.deltaX, e.deltaY];
+        setLook((old) => keepIn({ zoom: old.zoom, x: old.x - across * lines, y: old.y - down * lines }));
+        return;
+      }
+      const pixels = e.deltaY * lines;
       zoomBy(Math.exp(-Math.min(Math.max(pixels, -240), 240) * (e.ctrlKey ? 0.006 : 0.0016)), e);
     };
     // React's own wheel events can't stop the page from moving.
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [zoomBy]);
+  }, [zoomBy, wheel, keepIn]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === ' ' && e.target === document.body) {
@@ -305,7 +314,7 @@ export function Stage(props: Props) {
         role="img"
         aria-label={`Preview at ${width} by ${height}. Use the list to choose something with the keyboard, then the arrow keys to move it.`}
       >
-        {kind === 'main-menu' ? <Menu picture={scene.view.backdrop} /> : <img src={roomPicture} alt="" draggable={false} />}
+        {kind === 'main-menu' ? <Menu picture={scene.view.backdrop} /> : backdrop === 'room' && <img src={roomPicture} alt="" draggable={false} />}
         {/* Drawn at the game's real size, then shrunk, so sums stay exact. */}
         <div className="screen" style={style}>
           {things}

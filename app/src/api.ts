@@ -213,7 +213,7 @@ export const startGame = () => invoke<void>('start_game');
 export const showBackups = () => invoke<void>('show_backups');
 export const PICTURES = ['png', 'apng', 'jpg', 'jpeg', 'webp', 'gif'];
 export const pickPicture = () =>
-  chooseFolder({ title: 'Choose a picture', filters: [{ name: 'Pictures', extensions: PICTURES }] });
+  chooseFolder({ title: 'Choose an image', filters: [{ name: 'Images', extensions: PICTURES }] });
 export const pickFolder = (title: string) => chooseFolder({ directory: true, title });
 
 /** Errors from Rust are plain sentences already. */

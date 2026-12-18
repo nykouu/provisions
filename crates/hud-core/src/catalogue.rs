@@ -135,13 +135,13 @@ pub(crate) const MAIN_HUD: &[Group] = &[
     ),
     group(
         &["HudPlayerStatus", "HudPlayerClass"],
-        "Class picture",
+        "Class image",
         "",
         When::Always,
         &[
             picture(
                 "PlayerStatusClassImage",
-                "Class picture",
+                "Class image",
                 "../hud/class_soldierblue",
             ),
             part("PlayerStatusClassImageBG", "Class background", ""),
@@ -426,7 +426,7 @@ pub(crate) const MENU: &[(&str, &str)] = &[
     ("RequestCoachButton", "Ask for a coach button"),
     ("Background", "Background"),
     ("TFLogoImage", "TF2 logo"),
-    ("TFCharacterImage", "Character picture"),
+    ("TFCharacterImage", "Character image"),
     ("FriendsContainer", "Friends list"),
     ("Notifications_ShowButtonPanel", "Notifications button"),
     ("Notifications_Panel", "Notifications"),
@@ -542,7 +542,13 @@ pub(crate) fn humanise(raw: &str) -> String {
         return (*name).to_owned();
     }
     // Things that were added here.
-    for (start, name) in [("MyWords", "Your words"), ("MyPicture", "Your picture")] {
+    for (start, name) in [
+        ("MyText", "Your text"),
+        ("MyImage", "Your image"),
+        // What they were called before.
+        ("MyWords", "Your text"),
+        ("MyPicture", "Your image"),
+    ] {
         let number = raw.strip_prefix(start).and_then(|n| n.parse::<u32>().ok());
         match number {
             Some(1) => return name.to_owned(),
@@ -608,7 +614,8 @@ mod tests {
         assert_eq!(humanise("ReloadHUDButton"), "Reload HUD button");
         assert_eq!(humanise("bgImage2Left"), "Bg image2 left");
         assert_eq!(humanise("___"), "");
-        assert_eq!(humanise("MyPicture1"), "Your picture");
-        assert_eq!(humanise("MyWords2"), "Your words 2");
+        assert_eq!(humanise("MyImage1"), "Your image");
+        assert_eq!(humanise("MyText2"), "Your text 2");
+        assert_eq!(humanise("MyWords2"), "Your text 2");
     }
 }

@@ -626,7 +626,7 @@ fn pictures_can_be_added_and_taken_out() {
         },
     );
     let view = look(&hud, false);
-    let added = find(&view, "MyPicture1");
+    let added = find(&view, "MyImage1");
     assert_eq!(added.area, [40, 400, 60, 30]);
     assert!(added.added && added.shown);
     let name = added.picture.as_ref().unwrap().name.clone();
@@ -667,7 +667,7 @@ fn words_can_be_added() {
     };
     do_it(&mut hud, change);
     let view = look(&hud, false);
-    let added = find(&view, "MyWords1");
+    let added = find(&view, "MyText1");
     assert!(hud.text(HEALTH).unwrap().contains("\"Hello\""));
     assert_eq!(added.area, [40, 400, 60, 30]);
 }
@@ -726,7 +726,7 @@ fn things_can_stand_on_their_own() {
         do_it(&mut hud, change);
     }
     let view = look(&hud, false);
-    let added = find(&view, "MyWords1");
+    let added = find(&view, "MyText1");
     assert_eq!((added.area, &added.parent), ([540, 20, 60, 30], &None));
     assert!(view.main.contains(&added.id));
     let text = hud.text("resource/ui/hudmatchstatus.res").unwrap();
@@ -736,25 +736,25 @@ fn things_can_stand_on_their_own() {
     );
 
     // It moves, and the picture in it stays where it was.
-    shift(&mut hud, "MyWords1", -10, 5, false);
-    assert_eq!(area(&hud, "MyWords1"), [530, 25, 60, 30]);
-    assert_eq!(area(&hud, "MyPicture1"), [300, 200, 30, 30]);
+    shift(&mut hud, "MyText1", -10, 5, false);
+    assert_eq!(area(&hud, "MyText1"), [530, 25, 60, 30]);
+    assert_eq!(area(&hud, "MyImage1"), [300, 200, 30, 30]);
 
     let view = look(&hud, false);
-    let picture = find(&view, "MyPicture1");
+    let picture = find(&view, "MyImage1");
     let clip = hud.clip(&picture.picture.as_ref().unwrap().name).unwrap();
     assert_eq!((clip.frames.len(), clip.rate), (2, 12.5));
     assert!(clip.frames[1].pixels[0][2] > 240);
 
     // The picture was added last, so it starts in front.
     let place = |hud: &Hud, raw: &str| look(hud, false).elements.iter().position(|e| e.raw == raw);
-    assert!(place(&hud, "MyPicture1") > place(&hud, "MyWords1"));
+    assert!(place(&hud, "MyImage1") > place(&hud, "MyText1"));
     let id = picture.id.clone();
     do_it(&mut hud, Change::Stack { id, front: false });
-    assert!(place(&hud, "MyPicture1") < place(&hud, "MyWords1"));
-    let id = id_of(&hud, "MyPicture1");
+    assert!(place(&hud, "MyImage1") < place(&hud, "MyText1"));
+    let id = id_of(&hud, "MyImage1");
     do_it(&mut hud, Change::Stack { id, front: true });
-    assert!(place(&hud, "MyPicture1") > place(&hud, "MyWords1"));
+    assert!(place(&hud, "MyImage1") > place(&hud, "MyText1"));
 }
 
 #[test]
@@ -790,12 +790,12 @@ fn a_picture_can_take_over_from_a_model() {
     };
     hud.change(on, &change, "").unwrap();
     assert_eq!(shows(&hud, "MenuBG"), Some((whole, false)));
-    assert_eq!(shows(&hud, "MyPicture1"), Some((whole, true)));
+    assert_eq!(shows(&hud, "MyImage1"), Some((whole, true)));
     // Taking it out brings the model back.
-    let id = "team/mypicture1".into();
+    let id = "team/myimage1".into();
     hud.change(on, &Change::Remove { id }, "").unwrap();
     assert_eq!(shows(&hud, "MenuBG"), Some((whole, true)));
-    assert_eq!(shows(&hud, "MyPicture1"), None);
+    assert_eq!(shows(&hud, "MyImage1"), None);
 }
 
 #[test]

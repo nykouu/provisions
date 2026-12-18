@@ -39,13 +39,13 @@ export function Details(props: Props) {
           <h2 className="hk-label">Add something new</h2>
           <div className="pair">
             <Button kind="plate" icon="image" onClick={() => props.onAddPicture(null)}>
-              Picture
+              Image
             </Button>
             <Button kind="plate" icon="text" onClick={() => props.onAddWords(null)}>
-              Words
+              Text
             </Button>
           </div>
-          <p className="muted">Pictures can move: GIF, APNG and WebP work too.</p>
+          <p className="muted">Images can move: GIF, APNG and WebP work too.</p>
         </section>
       </div>
     );
@@ -192,7 +192,7 @@ export function Details(props: Props) {
       )}
       {choice.picture && (choice.source || choice.settings.length > 0) && !choice.picture.name.startsWith('icon:') && (
         <section>
-          <h2 className="hk-label">Picture</h2>
+          <h2 className="hk-label">Image</h2>
           <Button kind="plate" wide icon="image" align="left" onClick={() => props.onPicture(choice)}>
             Use your own
           </Button>
@@ -218,10 +218,10 @@ export function Details(props: Props) {
           <h2 className="hk-label">Add to {group === choice && choice.parent === null ? choice.name : group.name}</h2>
           <div className="pair">
             <Button kind="plate" icon="image" onClick={() => props.onAddPicture(choice)}>
-              Picture
+              Image
             </Button>
             <Button kind="plate" icon="text" onClick={() => props.onAddWords(choice)}>
-              Words
+              Text
             </Button>
           </div>
         </section>

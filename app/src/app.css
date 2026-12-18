@@ -535,13 +535,26 @@ ol {
   color: var(--tan-300);
 }
 .title-bar > .extra {
-  padding-left: 14px;
+  padding-left: 4px;
   font-size: 13px;
   /* The space beside the link still moves the window. */
   justify-self: start;
 }
-.title-bar .hk-link {
-  min-height: 34px;
+.settings-button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font: 400 13px/1 var(--font-body);
+  cursor: pointer;
+}
+.settings-button:hover {
+  background: var(--plate);
 }
 .window-buttons {
   justify-self: end;
@@ -898,4 +911,63 @@ ol {
 }
 .nearby .swatch {
   cursor: pointer;
+}
+
+/* Settings */
+.settings {
+  width: min(760px, calc(100% - 48px));
+}
+.settings[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.settings-body {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  gap: 20px;
+  min-height: 360px;
+}
+.settings nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.settings nav button {
+  padding: 9px 12px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font: 400 15px/1.2 var(--font-name);
+  text-align: left;
+  cursor: pointer;
+}
+.settings nav button:hover {
+  color: var(--text);
+}
+.settings nav button[aria-current='true'] {
+  background: var(--plate);
+  color: var(--text);
+}
+.settings-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.settings-page > p {
+  margin: 0;
+}
+.settings-page > h3 + .hk-seg,
+.settings-page > h3 + pre {
+  margin-top: -4px;
+}
+.settings-page pre {
+  margin: 0;
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
 }

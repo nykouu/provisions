@@ -319,7 +319,7 @@ impl Hud {
             Some((before, end)) if end.len() <= 4 && !before.is_empty() => before,
             _ => name,
         };
-        let plain = plain(name, "picture");
+        let plain = plain(name, "image");
         for number in 1.. {
             let name = if number == 1 {
                 format!("{PICTURES}/{plain}")
@@ -487,9 +487,9 @@ impl fmt::Display for AssetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::NotAPicture => {
-                "That isn't a picture the app can read. Use a PNG, JPEG, WebP or GIF."
+                "That isn't an image the app can read. Use a PNG, JPEG, WebP or GIF."
             }
-            Self::TooLong => "That picture has too many frames. Use a shorter one.",
+            Self::TooLong => "That image has too many frames. Use a shorter one.",
             Self::NotAFont => "That isn't a font TF2 can use. Use a TTF or OTF.",
         })
     }

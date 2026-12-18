@@ -145,6 +145,7 @@ pub enum Painted {
     /// What's behind an element.
     Background,
     /// A picture, whose own colours are multiplied by this one.
+    #[serde(alias = "image")]
     Picture,
 }
 
@@ -929,7 +930,7 @@ impl Edit<'_> {
         let (host, layout) = self.host(near)?;
         let path = scene.layouts()[layout].files[0].clone();
         let refuse = |error| ChangeError::File(path.clone(), error);
-        let base = if is_picture { "MyPicture" } else { "MyWords" };
+        let base = if is_picture { "MyImage" } else { "MyText" };
         let name = (1..)
             .map(|number| format!("{base}{number}"))
             .find(|name| scene.child(host, name).is_none())
