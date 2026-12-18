@@ -8,10 +8,10 @@ use hud_layout::{game, units, Panel, PanelId, Rect, Scene, Screen};
 use serde::{Deserialize, Serialize};
 
 use crate::catalogue::{self, Group, Part};
-use crate::edit::Painted;
-use crate::moment::Moment;
+use crate::edit::{Copy, Painted};
+use crate::moment::{Class, Holding, Moment};
 use crate::scheme::{Border, Colour};
-use crate::{pictures, Hud, Owner};
+use crate::{pictures, samples, Hud, Owner};
 
 /// A screen that can be shown.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -35,11 +35,61 @@ pub enum Kind {
     FreezeCam,
     /// The end of a round.
     RoundEnd,
+    /// The main menu with the list of ways to play open.
+    FindGame,
+    /// Picking a class to change its items.
+    Items,
+    /// What one class has on.
+    Loadout,
+    /// Every item the player has.
+    Backpack,
+    /// Making new items.
+    Crafting,
+    /// The Mann Co. Store.
+    Store,
+    /// Waiting for players.
+    Waiting,
+    /// Round goal.
+    TeamGoal,
+    /// Sudden death.
+    Stalemate,
+    /// Teams switching sides.
+    TeamSwitch,
+    /// Vote.
+    Vote,
+    /// Build menu.
+    BuildMenu,
+    /// Destroy menu.
+    DestroyMenu,
+    /// Disguise menu.
+    DisguiseMenu,
+    /// Taunt menu.
+    TauntMenu,
+    /// Match summary.
+    MatchSummary,
+    /// Map info.
+    MapInfo,
+    /// Server message.
+    ServerMessage,
+    /// Loading screen.
+    Loading,
+    /// Advanced options.
+    AdvancedOptions,
+    /// Achievements.
+    Achievements,
+    /// Contracts.
+    Contracts,
+    /// Trading.
+    Trading,
+    /// New item.
+    NewItem,
+    /// Item picker.
+    ItemPicker,
 }
 
 impl Kind {
     /// Every screen, and what to call it.
-    pub const ALL: [(Self, &'static str); 9] = [
+    pub const ALL: [(Self, &'static str); 34] = [
         (Self::MainHud, "In-game"),
         (Self::MainMenu, "Main menu"),
         (Self::Scoreboard, "Scoreboard"),
@@ -49,11 +99,41 @@ impl Kind {
         (Self::Tournament, "Spectating a tournament"),
         (Self::FreezeCam, "After dying"),
         (Self::RoundEnd, "Round results"),
+        (Self::FindGame, "Find a game"),
+        (Self::Items, "Items"),
+        (Self::Loadout, "Loadout"),
+        (Self::Backpack, "Backpack"),
+        (Self::Crafting, "Crafting"),
+        (Self::Store, "Mann Co. Store"),
+        (Self::Waiting, "Waiting for players"),
+        (Self::TeamGoal, "Round goal"),
+        (Self::Stalemate, "Sudden death"),
+        (Self::TeamSwitch, "Teams switching sides"),
+        (Self::Vote, "Vote"),
+        (Self::BuildMenu, "Build menu"),
+        (Self::DestroyMenu, "Destroy menu"),
+        (Self::DisguiseMenu, "Disguise menu"),
+        (Self::TauntMenu, "Taunt menu"),
+        (Self::MatchSummary, "Match summary"),
+        (Self::MapInfo, "Map info"),
+        (Self::ServerMessage, "Server message"),
+        (Self::Loading, "Loading screen"),
+        (Self::AdvancedOptions, "Advanced options"),
+        (Self::Achievements, "Achievements"),
+        (Self::Contracts, "Contracts"),
+        (Self::Trading, "Trading"),
+        (Self::NewItem, "New item"),
+        (Self::ItemPicker, "Item picker"),
     ];
+
+    /// Whether it's the main menu, with or without something open over it.
+    pub(crate) fn is_menu(self) -> bool {
+        matches!(self, Self::MainMenu | Self::FindGame)
+    }
 
     fn page(self) -> Option<&'static game::Page> {
         Some(match self {
-            Self::MainHud | Self::MainMenu => return None,
+            Self::MainHud | Self::MainMenu | Self::FindGame => return None,
             Self::Scoreboard => &game::SCOREBOARD,
             Self::ClassSelect => &game::CLASS_SELECT,
             Self::TeamSelect => &game::TEAM_SELECT,
@@ -61,6 +141,30 @@ impl Kind {
             Self::Tournament => &game::TOURNAMENT,
             Self::FreezeCam => &game::FREEZE_CAM,
             Self::RoundEnd => &game::ROUND_END,
+            Self::Items => &game::ITEMS,
+            Self::Loadout => &game::CLASS_LOADOUT,
+            Self::Backpack => &game::BACKPACK,
+            Self::Crafting => &game::CRAFTING,
+            Self::Store => &game::STORE,
+            Self::Waiting => &game::WAITING,
+            Self::TeamGoal => &game::TEAM_GOAL,
+            Self::Stalemate => &game::STALEMATE,
+            Self::TeamSwitch => &game::TEAM_SWITCH,
+            Self::Vote => &game::VOTE,
+            Self::BuildMenu => &game::BUILD_MENU,
+            Self::DestroyMenu => &game::DESTROY_MENU,
+            Self::DisguiseMenu => &game::DISGUISE_MENU,
+            Self::TauntMenu => &game::TAUNT_MENU,
+            Self::MatchSummary => &game::MATCH_SUMMARY,
+            Self::MapInfo => &game::MAP_INFO,
+            Self::ServerMessage => &game::SERVER_MESSAGE,
+            Self::Loading => &game::LOADING,
+            Self::AdvancedOptions => &game::ADVANCED_OPTIONS,
+            Self::Achievements => &game::ACHIEVEMENTS,
+            Self::Contracts => &game::CONTRACTS,
+            Self::Trading => &game::TRADING,
+            Self::NewItem => &game::NEW_ITEM,
+            Self::ItemPicker => &game::ITEM_PICKER,
         })
     }
 }
@@ -96,7 +200,7 @@ pub struct View {
 }
 
 /// One thing on a screen.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Element {
     /// Stays the same between screen shapes and modes.
     pub id: String,
@@ -143,10 +247,30 @@ pub struct Element {
     pub source: Option<Source>,
     /// Every value that applies to it.
     pub settings: Vec<Setting>,
+    /// Quick effects on it.
+    pub extras: Extras,
+    /// What it's an effect of, if it's a copy that makes a shadow or a glow.
+    /// It goes along with that, so it isn't listed or chosen on its own.
+    pub effect_of: Option<String>,
+    /// Whether it's a stand-in for something the game draws while it's
+    /// played, such as a second backpack slot or a kill in the kill feed. It
+    /// can't be changed or chosen by itself.
+    pub sample: bool,
+}
+
+/// Quick effects, each with its colour and size in pixels.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Extras {
+    /// A copy behind, and how far away.
+    pub shadow: Option<(Colour, f64)>,
+    /// Light around it, and how wide.
+    pub glow: Option<(Colour, f64)>,
+    /// A line around it, and how wide.
+    pub outline: Option<(Colour, f64)>,
 }
 
 /// A picture on screen.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Shown {
     /// What the files call it. [`Hud::picture`] takes this.
     pub name: String,
@@ -159,10 +283,18 @@ pub struct Shown {
     /// The size of the corners that don't stretch: width and height in the
     /// picture's own pixels, then on screen.
     pub corners: Option<[i32; 4]>,
+    /// Clockwise quarter turns that the game gives it.
+    pub turns: u8,
+    /// How far one of the HUD's own pictures was turned, clockwise. It's in
+    /// the picture itself.
+    pub degrees: f64,
+    /// The part of the picture to show, if it's one of many on a sheet: left,
+    /// top, width and height in the picture's own pixels.
+    pub crop: Option<[i32; 4]>,
 }
 
 /// Some words on screen.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Text {
     /// What it says.
     pub words: String,
@@ -178,6 +310,8 @@ pub struct Text {
     pub inset: i32,
     /// 0 for left, 1 for the middle, 2 for right.
     pub across: u8,
+    /// What the font does to the letters.
+    pub effects: crate::scheme::Effects,
     /// 0 for top, 1 for the middle, 2 for the bottom.
     pub down: u8,
 }
@@ -194,7 +328,7 @@ pub struct Source {
 }
 
 /// One value, as written.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Setting {
     /// Its name.
     pub key: String,
@@ -215,7 +349,14 @@ pub(crate) fn scene(files: &dyn Files, request: Request) -> Result<Scene, NotFou
     match request.kind.page() {
         Some(page) => page.build(files, screen, &options),
         None if request.kind == Kind::MainMenu => game::main_menu(files, screen, &options),
-        None => game::main_hud(files, screen, &options, &request.moment.meter()),
+        None if request.kind == Kind::FindGame => game::find_game(files, screen, &options),
+        None => game::main_hud_with(
+            files,
+            screen,
+            &options,
+            &request.moment.meter(),
+            request.moment.objective(),
+        ),
     }
 }
 
@@ -254,8 +395,9 @@ pub fn describe(hud: &Hud, request: Request) -> Result<View, NotFound> {
     let mut builder = Builder::new(hud, &scene, screen, request, default);
     match request.kind.page() {
         Some(_) => builder.page(),
-        None if request.kind == Kind::MainMenu => {
+        None if request.kind.is_menu() => {
             builder.main_menu(&MenuButtons::load(hud, &options));
+            builder.over_menu();
         }
         None => builder.main_hud(),
     }
@@ -501,6 +643,31 @@ impl<'a> Builder<'a> {
         let Some((host, _)) = panels.find(|(_, panel)| panel.parent == Some(Scene::ROOT)) else {
             return;
         };
+        self.tree(host);
+    }
+
+    /// The panels that sit over the main menu, such as the matchmaking bar.
+    fn over_menu(&mut self) {
+        let roots: Vec<PanelId> = self
+            .scene
+            .panels()
+            .filter(|(_, panel)| panel.parent == Some(Scene::ROOT))
+            .map(|(id, _)| id)
+            .filter(|&id| {
+                !self
+                    .scene
+                    .panel(id)
+                    .name
+                    .eq_ignore_ascii_case("MainMenuOverride")
+            })
+            .collect();
+        for root in roots {
+            self.tree(root);
+        }
+    }
+
+    /// One panel that sits on the screen by itself, and everything in it.
+    fn tree(&mut self, host: PanelId) {
         let screen = self.scene.panel(Scene::ROOT).rect;
         let whole = self.scene.panel(host);
         // Most cover the screen, and then there's no sense in moving them.
@@ -537,14 +704,39 @@ impl<'a> Builder<'a> {
             if top && shown && self.scene.visible_rect(id).is_some() {
                 self.view.main.push(self.ids[&id].clone());
             }
+            // An entry in the list of ways to play fills its parts in from
+            // its own settings.
+            let entry = panel
+                .parent
+                .map(|parent| self.scene.panel(parent))
+                .filter(|parent| is_control(parent, "CPlayListEntry"));
+            let from_entry = |key: &str| entry.and_then(|entry| entry.setting(key));
+            let is = |raw: &str| panel.name.eq_ignore_ascii_case(raw);
+            let words = if is("ModeButton") {
+                from_entry("button_token")
+            } else if is("DescLabel") || is("DescLabelShadow") {
+                from_entry("desc_token")
+            } else {
+                None
+            };
+            let entry_picture = if is("ModeImage") {
+                from_entry("image_name").unwrap_or_default().to_owned()
+            } else {
+                String::new()
+            };
+            let picture = if model.is_empty() {
+                entry_picture
+            } else {
+                model
+            };
             self.add(
                 id,
                 Look {
                     name: catalogue::humanise(&panel.name),
                     note: "",
                     sample: "",
-                    words: None,
-                    picture: &model,
+                    words,
+                    picture: &picture,
                     parent: if top { None } else { panel.parent },
                     shown,
                     by_game,
@@ -599,6 +791,15 @@ impl<'a> Builder<'a> {
             };
             if is(catalogue::MENU_CHARACTER.0) && panel.setting("image").is_none() {
                 picture = catalogue::MENU_CHARACTER.1;
+            }
+            // Models such as the rank badge.
+            let model = Some(panel)
+                .filter(|panel| is_model(panel))
+                .and_then(pictures::model_name)
+                .filter(|name| self.hud.has_model(name))
+                .unwrap_or_default();
+            if !model.is_empty() {
+                picture = &model;
             }
             let hidden = panel.visible && !shown;
             self.add(
@@ -707,6 +908,9 @@ impl<'a> Builder<'a> {
             shared: Vec::new(),
             source,
             settings,
+            extras: self.extras(id),
+            effect_of: copy_of(self.scene, id).map(|(of, _)| self.ids[&of].clone()),
+            sample: false,
         };
         self.view.elements.push(element);
     }
@@ -729,7 +933,17 @@ impl<'a> Builder<'a> {
     }
 
     fn text(&self, panel: &Panel, sample: &str, words: Option<&str>) -> Option<Text> {
-        let label = words.or_else(|| panel.setting("labelText"));
+        // The plain item meter's label comes from the game's code, by what
+        // the player is holding.
+        let meter = (panel.name.eq_ignore_ascii_case("ItemEffectMeterLabel")
+            && self.moment.holding == Holding::Plain)
+            .then_some(match self.moment.class {
+                Class::Spy => "#TF_CLOAK",
+                Class::Soldier => "#TF_Rage",
+                Class::Sniper => "#TF_Jar",
+                _ => "#TF_Ball",
+            });
+        let label = words.or(meter).or_else(|| panel.setting("labelText"));
         let usual = catalogue::SAMPLES
             .iter()
             .find(|(raw, _)| panel.name.eq_ignore_ascii_case(raw))
@@ -774,6 +988,7 @@ impl<'a> Builder<'a> {
             .unwrap_or("west")
             .to_ascii_lowercase();
         Some(Text {
+            effects: font.effects,
             words,
             family: font.family.to_owned(),
             pixels: font.pixels,
@@ -868,11 +1083,21 @@ impl<'a> Builder<'a> {
             tiled: number("tileImage") != 0,
             stretched: sliced || icon.is_some() || !chosen.is_empty() || number("scaleImage") != 0,
             corners: Some(corners).filter(|c| sliced && c.iter().all(|&n| n > 0)),
+            turns: if can_turn(panel) {
+                quarter_turns(panel.setting("rotation"))
+            } else {
+                0
+            },
+            degrees: crate::pictures::looks(self.hud, name).map_or(0.0, |l| l.degrees),
+            crop: None,
         })
     }
 
     fn border(&self, panel: &Panel) -> Option<Shown> {
-        let border = self.named_border(panel)?;
+        self.border_shown(self.named_border(panel)?)
+    }
+
+    fn border_shown(&self, border: &Border) -> Option<Shown> {
         let scale = Scale::new(self.screen.height);
         let [width, height, drawn_width, drawn_height] = border.corners;
         let corners = [
@@ -887,24 +1112,105 @@ impl<'a> Builder<'a> {
             stretched: true,
             tiled: false,
             corners: Some(corners).filter(|c| c.iter().all(|&n| n > 0)),
+            turns: 0,
+            degrees: 0.0,
+            crop: None,
         })
     }
 
     fn named_border(&self, panel: &Panel) -> Option<&Border> {
+        let scheme = self.hud.scheme();
         ["border_default", "border_override", "border"]
             .iter()
             .filter_map(|key| panel.setting(key))
-            .find_map(|name| self.hud.scheme().border(name))
+            .find_map(|name| scheme.border(name))
+            .or_else(|| {
+                // Item slots that paint a border get the empty slot's from
+                // the game's code.
+                let paints = panel
+                    .setting("paintborder")
+                    .is_some_and(|v| units::whole(v) != 0);
+                (paints && is_control(panel, "CItemModelPanel"))
+                    .then(|| scheme.border("BackpackItemBorder"))
+                    .flatten()
+            })
     }
 
     fn lines(&self, panel: &Panel) -> [Vec<Colour>; 4] {
+        self.border_lines(self.named_border(panel))
+    }
+
+    fn border_lines(&self, border: Option<&Border>) -> [Vec<Colour>; 4] {
         std::array::from_fn(|side| {
-            let names = self.named_border(panel).map_or(&[][..], |b| &b.lines[side]);
+            let names = border.map_or(&[][..], |b| &b.lines[side]);
             let colours = names
                 .iter()
                 .filter_map(|name| self.hud.scheme().colour(name));
             colours.filter(|c| c[3] > 0).collect()
         })
+    }
+
+    /// The quick effects on a panel.
+    fn extras(&self, id: PanelId) -> Extras {
+        let scene = self.scene;
+        let panel = scene.panel(id);
+        let scale = Scale::new(self.screen.height);
+        let mut extras = Extras::default();
+        let font = |p: &Panel| {
+            self.hud
+                .scheme()
+                .font(p.setting("font")?, self.screen.height)
+                .map(|f| f.effects)
+        };
+        for (copy, kind) in copies(scene, id) {
+            let p = scene.panel(copy);
+            let colour = self.colour_of(p).unwrap_or([0, 0, 0, 255]);
+            match kind {
+                Copy::Shadow => {
+                    let x = p.setting("xpos").map_or(0, units::whole).abs();
+                    extras.shadow = Some((colour, f64::from(scale.to_pixels(x))));
+                }
+                Copy::Glow => {
+                    let blur = font(p).map_or(0, |f| f.blur);
+                    extras.glow = Some((colour, f64::from(blur)));
+                }
+            }
+        }
+        if font(panel).is_some_and(|f| f.outline) {
+            extras.outline = Some(([0, 0, 0, 255], 1.0));
+        }
+        let image = panel.setting("image").unwrap_or_default();
+        if let Some(looks) = crate::pictures::looks(self.hud, image) {
+            let rect = panel.rect;
+            let (sin, cos) = looks.degrees.to_radians().sin_cos();
+            let inner = f64::from(rect.width) * looks.inner[0];
+            let upright = inner / (cos.abs() + sin.abs() / looks.ratio.max(0.01));
+            let px =
+                |(c, fraction): ([u8; 4], f64)| (c, (fraction * upright * 10.0).round() / 10.0);
+            extras.outline = looks.outline.map(px);
+            if extras.glow.is_none() {
+                extras.glow = looks.glow.map(px);
+            }
+        }
+        extras
+    }
+
+    /// The colour that matters most about a panel: its letters, its tint or
+    /// what's behind it.
+    fn colour_of(&self, panel: &Panel) -> Option<Colour> {
+        let scheme = self.hud.scheme();
+        let first = |keys: &[&str]| {
+            keys.iter()
+                .find_map(|k| panel.setting(k))
+                .and_then(|c| scheme.colour(c))
+        };
+        if panel.setting("font").is_some() {
+            first(&["fgcolor_override", "defaultFgColor_override", "fgcolor"])
+        } else if panel.setting("image").is_some() {
+            first(&["drawcolor"]).or(Some([255; 4]))
+        } else {
+            first(&["fillcolor", "bgcolor_override"])
+        }
     }
 
     fn fill(&self, panel: &Panel) -> Option<Colour> {
@@ -1001,8 +1307,514 @@ impl<'a> Builder<'a> {
             .map(|(i, id)| (self.ids[id].as_str(), i))
             .collect();
         self.view.elements.sort_by_key(|e| place[e.id.as_str()]);
+        // Stand-ins go on top of what they're beside.
+        self.repeats();
+        self.kill_feed();
+        self.control_points();
+        self.chat();
         self.view
     }
+
+    /// Copies of panels that the game draws more of, such as backpack slots.
+    fn repeats(&mut self) {
+        // Each slot, by the panel it copies: that one first.
+        let mut slots: Vec<(PanelId, Vec<Slot>)> = Vec::new();
+        for (n, repeat) in self.scene.repeats().iter().enumerate() {
+            let Some(first) = self.ids.get(&repeat.of).cloned() else {
+                continue;
+            };
+            let rect = self.scene.panel(repeat.of).rect;
+            let (dx, dy) = (repeat.x - rect.x, repeat.y - rect.y);
+            // The panel and everything inside it, in drawing order.
+            let mut family = HashSet::from([first.clone()]);
+            let mut copies = Vec::new();
+            for e in &self.view.elements {
+                let inside = e.id == first || e.parent.as_ref().is_some_and(|p| family.contains(p));
+                if !inside || e.sample {
+                    continue;
+                }
+                family.insert(e.id.clone());
+                let mut copy = e.clone();
+                copy.id = format!("{}~{n}", e.id);
+                if e.id != first {
+                    copy.parent = e.parent.as_ref().map(|p| format!("{p}~{n}"));
+                }
+                copy.area[0] += dx;
+                copy.area[1] += dy;
+                stand_in(&mut copy);
+                copies.push(copy);
+            }
+            self.view.elements.extend(copies);
+            let here = (format!("{first}~{n}"), repeat.x, repeat.y);
+            match slots.iter_mut().find(|(of, _)| *of == repeat.of) {
+                Some((_, list)) => list.push(here),
+                None => {
+                    let rect = self.scene.panel(repeat.of).rect;
+                    slots.push((repeat.of, vec![(first.clone(), rect.x, rect.y), here]));
+                }
+            }
+        }
+        for (of, list) in slots {
+            self.fill_slots(of, &list);
+        }
+    }
+
+    /// Puts sample items in slots, as the game would show someone's items.
+    fn fill_slots(&mut self, of: PanelId, slots: &[Slot]) {
+        let panel = self.scene.panel(of);
+        let scale = Scale::new(self.screen.height);
+        let number = |key: &str| panel.setting(key).map(|v| scale.to_pixels(units::whole(v)));
+        let scheme = self.hud.scheme();
+        let filled = scheme.border("BackpackItemBorder_Unique");
+        let border = filled.and_then(|b| self.border_shown(b));
+        let lines = self.border_lines(filled);
+        // Most of a backpack is full; the rest shows empty slots.
+        let full = if slots.len() > 20 {
+            slots.len() * 3 / 5
+        } else {
+            slots.len()
+        };
+        let mut items = Vec::new();
+        // With stand-ins in them, slots are drawn like any other panel, so
+        // they go in front of what they're on.
+        for (id, _, _) in slots {
+            if let Some(slot) = self.view.elements.iter_mut().find(|e| &e.id == id) {
+                slot.by_game = false;
+            }
+        }
+        for (i, (id, _, _)) in slots.iter().enumerate().take(full) {
+            let Some(slot) = self.view.elements.iter_mut().find(|e| &e.id == id) else {
+                continue;
+            };
+            if filled.is_some() {
+                slot.border.clone_from(&border);
+                slot.lines.clone_from(&lines);
+            }
+            let [x, y, w, h] = slot.area;
+            let (left, top) = (
+                x + number("model_xpos").unwrap_or(0),
+                y + number("model_ypos").unwrap_or(0),
+            );
+            let wide = number("model_wide").unwrap_or(w).min(w);
+            let tall = number("model_tall").unwrap_or(h).min(h);
+            // The pictures are square, and fit inside without stretching.
+            let side = wide.min(tall);
+            let item = samples::ITEMS[i % samples::ITEMS.len()];
+            let mut picture = slot.clone();
+            picture.id = format!("{id}~item");
+            picture.parent = Some(id.clone());
+            picture.name = "An item".to_owned();
+            picture.area = [
+                left + (wide - side) / 2,
+                top + (tall - side) / 2,
+                side,
+                side,
+            ];
+            picture.text = None;
+            picture.border = None;
+            picture.lines = Default::default();
+            picture.fill = None;
+            picture.picture = Some(Shown {
+                name: format!("../backpack/weapons/w_models/w_{item}_large"),
+                tint: None,
+                stretched: true,
+                tiled: false,
+                corners: None,
+                turns: 0,
+                degrees: 0.0,
+                crop: None,
+            });
+            stand_in(&mut picture);
+            items.push(picture);
+        }
+        self.view.elements.extend(items);
+    }
+
+    /// The control points of a map with three, laid out as the game would.
+    fn control_points(&mut self) {
+        let Some(id) = self.scene.find(&["HudControlPointIcons"]) else {
+            return;
+        };
+        let Some(holder) = self.ids.get(&id).cloned() else {
+            return;
+        };
+        let Some(shown) = self
+            .view
+            .elements
+            .iter()
+            .find(|e| e.id == holder)
+            .map(|e| e.shown)
+        else {
+            return;
+        };
+        let panel = self.scene.panel(id);
+        let scale = Scale::new(self.screen.height);
+        let number =
+            |key: &str, usual: i32| scale.to_pixels(panel.setting(key).map_or(usual, units::whole));
+        let (gap_across, gap_down) = (number("separator_width", 7), number("separator_height", 9));
+        let size = number("iconsize", 24);
+        let offset = number("height_offset", 0);
+        let icons = ["icon_obj_blu", "icon_obj_neutral", "icon_obj_red"];
+        let widest = gap_across + icons.len() as i32 * (size + gap_across);
+        let tall = gap_down + size + gap_down;
+        let left = (self.screen.width - widest) / 2;
+        let top = self.screen.height - tall - offset;
+        for (i, icon) in icons.iter().enumerate() {
+            let x = left + gap_across + i as i32 * (size + gap_across);
+            let mut point = sample_element(
+                format!("{holder}~point{i}"),
+                &holder,
+                "A control point",
+                "HudControlPointIcons",
+                [x, top + gap_down, size, size],
+                shown,
+            );
+            point.picture = Some(plain_picture(format!("../sprites/obj_icons/{icon}")));
+            self.view.elements.push(point);
+        }
+    }
+
+    /// A few lines of chat.
+    fn chat(&mut self) {
+        let Some(chat) = self.scene.find(&["HudChat"]) else {
+            return;
+        };
+        // The lines go in the history, if its file is loaded.
+        let id = self
+            .scene
+            .find(&["HudChat", "HudChatHistory"])
+            .unwrap_or(chat);
+        // They go with the chat as a whole, which is what's listed.
+        let Some(history) = self.ids.get(&chat).cloned() else {
+            return;
+        };
+        let Some(shown) = self
+            .view
+            .elements
+            .iter()
+            .find(|e| e.id == history)
+            .map(|e| e.shown)
+        else {
+            return;
+        };
+        let panel = self.scene.panel(id);
+        let scheme = self.hud.scheme();
+        let named = panel.setting("font").filter(|name| !name.trim().is_empty());
+        let Some(font) = named
+            .and_then(|name| scheme.font(name, self.screen.height))
+            .or_else(|| scheme.font("ChatFont", self.screen.height))
+            .or_else(|| scheme.font("Default", self.screen.height))
+        else {
+            return;
+        };
+        let words = scheme
+            .colour("ChatTextColor")
+            .unwrap_or([235, 226, 202, 255]);
+        let Rect { x, y, .. } = self.scene.screen_rect(id);
+        let inset = Scale::new(self.screen.height).to_pixels(2);
+        let line = font.pixels + font.pixels / 5;
+        for (row, (who, red, said)) in samples::CHAT.iter().enumerate() {
+            let top = y + inset + row as i32 * line;
+            let mut left = x + inset;
+            for (part, (text, colour)) in [
+                (*who, if *red { samples::RED } else { samples::BLUE }),
+                (*said, words),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let wide = samples::width_of(text, font.pixels);
+                let mut piece = sample_element(
+                    format!("{history}~chat{row}{part}"),
+                    &history,
+                    "A chat message",
+                    "HudChatHistory",
+                    [left, top, wide, line],
+                    shown,
+                );
+                piece.text = Some(Text {
+                    words: text.to_owned(),
+                    family: font.family.to_owned(),
+                    pixels: font.pixels,
+                    weight: font.weight,
+                    colour,
+                    inset: 0,
+                    across: 0,
+                    effects: font.effects,
+                    down: 1,
+                });
+                left += wide;
+                self.view.elements.push(piece);
+            }
+        }
+    }
+
+    /// A few kills in the kill feed, laid out as the game would.
+    fn kill_feed(&mut self) {
+        let Some(id) = self.scene.find(&["HudDeathNotice"]) else {
+            return;
+        };
+        let Some(feed) = self.ids.get(&id).cloned() else {
+            return;
+        };
+        let panel = self.scene.panel(id);
+        let Some(shown) = self
+            .view
+            .elements
+            .iter()
+            .find(|e| e.id == feed)
+            .map(|e| e.shown)
+        else {
+            return;
+        };
+        let scheme = self.hud.scheme();
+        let scale = Scale::new(self.screen.height);
+        let number = |key: &str, usual: i32| panel.setting(key).map_or(usual, units::whole);
+        let colour = |key: &str, usual: Colour| {
+            panel
+                .setting(key)
+                .and_then(|name| scheme.colour(name))
+                .unwrap_or(usual)
+        };
+        let line = scale.to_pixels(number("LineHeight", 16)).max(1);
+        let spacing = scale.to_pixels(number("LineSpacing", 4));
+        let radius = scale.to_pixels(number("CornerRadius", 3));
+        let right = number("RightJustify", 1) != 0;
+        let icon_scale = panel
+            .setting("IconScale")
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .unwrap_or(0.35)
+            * self.screen.height as f32
+            / 480.0;
+        // A font that isn't there, or a blank one, is the scheme's usual font.
+        let named = panel
+            .setting("TextFont")
+            .filter(|name| !name.trim().is_empty());
+        let Some(font) = named
+            .and_then(|name| scheme.font(name, self.screen.height))
+            .or_else(|| scheme.font("Default", self.screen.height))
+        else {
+            return;
+        };
+        let blue = colour("TeamBlue", samples::BLUE);
+        let red = colour("TeamRed", samples::RED);
+        let base = colour("BaseBackgroundColor", [46, 43, 42, 220]);
+        let local = colour("LocalBackgroundColor", [245, 229, 196, 200]);
+        let local_words = colour("LocalPlayerColor", [0, 0, 0, 255]);
+        let pad = scale.to_pixels(3).max(1);
+        let Rect { x, y, width, .. } = self.scene.screen_rect(id);
+        let text = |words: &str, colour: Colour| Text {
+            words: words.to_owned(),
+            family: font.family.to_owned(),
+            pixels: font.pixels,
+            weight: font.weight,
+            colour,
+            inset: 0,
+            across: 1,
+            effects: font.effects,
+            down: 1,
+        };
+        let mut made = Vec::new();
+        for (row, (killer, killer_red, weapon, victim, victim_red, mine)) in
+            samples::KILLS.iter().enumerate()
+        {
+            let icon = samples::kill_icon(self.hud, weapon, *mine);
+            let [icon_wide, icon_tall] = icon.as_ref().map_or([line * 2, line], |(_, r)| {
+                [
+                    (r[2] as f32 * icon_scale) as i32,
+                    (r[3] as f32 * icon_scale) as i32,
+                ]
+            });
+            let tint = |is_red: bool, me: bool| {
+                if me {
+                    local_words
+                } else if is_red {
+                    red
+                } else {
+                    blue
+                }
+            };
+            let killer_wide = samples::width_of(killer, font.pixels);
+            let victim_wide = samples::width_of(victim, font.pixels);
+            let total = pad + killer_wide + pad + icon_wide + pad + victim_wide + pad;
+            let left = if right { x + width - total } else { x };
+            let top = y + row as i32 * (line + spacing);
+            let base_id = format!("{feed}~kill{row}");
+            let mut add = |id: String,
+                           area: [i32; 4],
+                           fill: Option<Colour>,
+                           text: Option<Text>,
+                           picture: Option<Shown>| {
+                made.push(Element {
+                    id,
+                    parent: Some(feed.clone()),
+                    name: "A kill".to_owned(),
+                    note: String::new(),
+                    raw: "HudDeathNotice".to_owned(),
+                    control: None,
+                    area,
+                    shown,
+                    by_game: false,
+                    text,
+                    picture,
+                    border: None,
+                    lines: Default::default(),
+                    fill,
+                    rounding: [radius; 4],
+                    added: false,
+                    locked: true,
+                    follows: None,
+                    shared: Vec::new(),
+                    source: None,
+                    settings: Vec::new(),
+                    extras: Extras::default(),
+                    effect_of: None,
+                    sample: true,
+                });
+            };
+            add(
+                base_id.clone(),
+                [left, top, total, line],
+                Some(if *mine { local } else { base }),
+                None,
+                None,
+            );
+            let mut at = left + pad;
+            add(
+                format!("{base_id}a"),
+                [at, top, killer_wide, line],
+                None,
+                Some(text(killer, tint(*killer_red, *mine))),
+                None,
+            );
+            at += killer_wide + pad;
+            add(
+                format!("{base_id}b"),
+                [at, top + (line - icon_tall) / 2, icon_wide, icon_tall],
+                None,
+                None,
+                icon.map(|(name, rect)| Shown {
+                    name,
+                    tint: None,
+                    stretched: true,
+                    tiled: false,
+                    corners: None,
+                    turns: 0,
+                    degrees: 0.0,
+                    crop: Some(rect),
+                }),
+            );
+            at += icon_wide + pad;
+            add(
+                format!("{base_id}c"),
+                [at, top, victim_wide, line],
+                None,
+                Some(text(victim, tint(*victim_red, false))),
+                None,
+            );
+        }
+        self.view.elements.extend(made);
+    }
+}
+
+/// One slot for an item: its element's id, and where it goes in its parent.
+type Slot = (String, i32, i32);
+
+/// A stand-in with nothing in it yet, inside `parent`.
+fn sample_element(
+    id: String,
+    parent: &str,
+    name: &str,
+    raw: &str,
+    area: [i32; 4],
+    shown: bool,
+) -> Element {
+    Element {
+        id,
+        parent: Some(parent.to_owned()),
+        name: name.to_owned(),
+        note: String::new(),
+        raw: raw.to_owned(),
+        control: None,
+        area,
+        shown,
+        by_game: false,
+        text: None,
+        picture: None,
+        border: None,
+        lines: Default::default(),
+        fill: None,
+        rounding: [0; 4],
+        added: false,
+        locked: true,
+        follows: None,
+        shared: Vec::new(),
+        source: None,
+        settings: Vec::new(),
+        extras: Extras::default(),
+        effect_of: None,
+        sample: true,
+    }
+}
+
+/// A picture as the game draws it, stretched to its place.
+fn plain_picture(name: String) -> Shown {
+    Shown {
+        name,
+        tint: None,
+        stretched: true,
+        tiled: false,
+        corners: None,
+        turns: 0,
+        degrees: 0.0,
+        crop: None,
+    }
+}
+
+/// Makes a copy into a stand-in that can't be changed or chosen.
+fn stand_in(e: &mut Element) {
+    e.sample = true;
+    e.by_game = false;
+    e.locked = true;
+    e.added = false;
+    e.source = None;
+    e.settings.clear();
+    e.shared.clear();
+    e.follows = None;
+    e.effect_of = None;
+}
+
+/// The copies that make a panel's shadow and glow.
+pub(crate) fn copies(scene: &Scene, id: PanelId) -> Vec<(PanelId, Copy)> {
+    let panel = scene.panel(id);
+    let Some(parent) = panel.parent else {
+        return Vec::new();
+    };
+    Copy::ALL
+        .into_iter()
+        .filter_map(|kind| {
+            let copy = scene.child(parent, &format!("{}{}", panel.name, kind.suffix()))?;
+            let pinned = scene.panel(copy).setting("pin_to_sibling");
+            pinned
+                .is_some_and(|to| to.eq_ignore_ascii_case(&panel.name))
+                .then_some((copy, kind))
+        })
+        .collect()
+}
+
+/// What a copy makes an effect of, and which.
+pub(crate) fn copy_of(scene: &Scene, id: PanelId) -> Option<(PanelId, Copy)> {
+    let panel = scene.panel(id);
+    let kind = Copy::ALL.into_iter().find(|kind| {
+        let name = panel.name.to_ascii_lowercase();
+        name.ends_with(&kind.suffix().to_ascii_lowercase())
+    })?;
+    let original = &panel.name[..panel.name.len() - kind.suffix().len()];
+    let sibling = scene.child(panel.parent?, original)?;
+    copies(scene, sibling)
+        .into_iter()
+        .any(|(copy, _)| copy == id)
+        .then_some((sibling, kind))
 }
 
 /// Which value decides a colour, and the panel that has it. It's the one that
@@ -1077,9 +1889,27 @@ fn is_filled_by_game(panel: &Panel) -> bool {
     .any(|kind| is_control(panel, kind))
 }
 
+/// Whether the game turns its picture when it says `rotation`.
+pub(crate) fn can_turn(panel: &Panel) -> bool {
+    ["ImagePanel", "CTFImagePanel"]
+        .iter()
+        .any(|kind| is_control(panel, kind))
+}
+
+/// Clockwise quarter turns, from what the files say. They count 1 for
+/// clockwise, 2 for the other way, and 3 for upside down.
+pub(crate) fn quarter_turns(value: Option<&str>) -> u8 {
+    match value.map_or(0, units::whole) {
+        1 => 1,
+        2 => 3,
+        3 => 2,
+        _ => 0,
+    }
+}
+
 /// Whether it shows a 3D model that the HUD picks.
 pub(crate) fn is_model(panel: &Panel) -> bool {
-    is_control(panel, "CModelPanel")
+    is_control(panel, "CModelPanel") || is_control(panel, "CBaseModelPanel")
 }
 
 fn is_control(panel: &Panel, kind: &str) -> bool {

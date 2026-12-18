@@ -11,6 +11,8 @@ use image::imageops::FilterType;
 use image::{AnimationDecoder, ImageDecoder, ImageFormat, RgbaImage};
 use ttf_parser::{name_id, Face, Permissions};
 
+use crate::edit::{Restyle, ShapeKind};
+use crate::pictures::Looks;
 use crate::Hud;
 
 /// Servers that check files still allow pictures here, so that's where other
@@ -127,6 +129,286 @@ fn read_moving(bytes: &[u8], format: ImageFormat) -> Result<Option<Clip>, AssetE
         return Err(AssetError::NotAPicture);
     }
     Ok(Some(Clip { frames: kept, rate }))
+}
+
+/// The `.vtf` file for a picture, and what its material needs to say if it
+/// moves.
+fn picture_files(clip: &Clip, shape: Shape) -> Result<(Vec<u8>, String), AssetError> {
+    let frames = fit_clip(clip, shape).ok_or(AssetError::NotAPicture)?;
+    let file = write_vtf(&frames).ok_or(AssetError::NotAPicture)?;
+    let moves = if frames.len() > 1 {
+        format!(
+            "\t\"Proxies\"\n\t{{\n\t\t\"AnimatedTexture\"\n\t\t{{\n\t\t\t\"animatedTextureVar\"\t\"$basetexture\"\n\t\t\t\"animatedTextureFrameNumVar\"\t\"$frame\"\n\t\t\t\"animatedTextureFrameRate\"\t\"{}\"\n\t\t}}\n\t}}\n",
+            (clip.rate * 1000.0).round() / 1000.0
+        )
+    } else {
+        String::new()
+    };
+    Ok((file, moves))
+}
+
+fn material(name: &str, extra: &str) -> String {
+    format!(
+        "\"UnlitGeneric\"\n{{\n\t\"$baseTexture\"\t\"vgui/{name}\"\n\t\"$translucent\"\t\"1\"\n\t\"$vertexcolor\"\t\"1\"\n\t\"$no_fullbright\"\t\"1\"\n\t\"$ignorez\"\t\"1\"\n{extra}}}\n"
+    )
+}
+
+/// Turns a picture clockwise, as it looks stretched to a place of some shape.
+/// What's left around it is clear.
+fn turn(picture: &Picture, ratio: f64, degrees: f64) -> Picture {
+    // Square pixels first, as many across as the picture has.
+    let width = picture.width.clamp(1, 1024) as f64;
+    let height = (width / ratio.max(0.01)).clamp(1.0, 2048.0);
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let out_width = (width * cos.abs() + height * sin.abs()).ceil().max(1.0);
+    let out_height = (width * sin.abs() + height * cos.abs()).ceil().max(1.0);
+    let (w, h) = (out_width as usize, out_height as usize);
+    let mut pixels = vec![[0u8; 4]; w * h];
+    let read = |x: f64, y: f64| -> [f64; 4] {
+        // From square pixels back to the picture's own.
+        let u = x / width * picture.width as f64 - 0.5;
+        let v = y / height * picture.height as f64 - 0.5;
+        let (x0, y0) = (u.floor(), v.floor());
+        let (fx, fy) = (u - x0, v - y0);
+        let at = |x: f64, y: f64| -> [f64; 4] {
+            if x < 0.0 || y < 0.0 || x >= picture.width as f64 || y >= picture.height as f64 {
+                return [0.0; 4];
+            }
+            let [r, g, b, a] = picture.pixels[y as usize * picture.width + x as usize];
+            let a = f64::from(a);
+            // Weighted by opacity, so clear edges don't darken.
+            [f64::from(r) * a, f64::from(g) * a, f64::from(b) * a, a]
+        };
+        let [p, q, r, s] = [
+            at(x0, y0),
+            at(x0 + 1.0, y0),
+            at(x0, y0 + 1.0),
+            at(x0 + 1.0, y0 + 1.0),
+        ];
+        std::array::from_fn(|i| {
+            let top = p[i] + (q[i] - p[i]) * fx;
+            let bottom = r[i] + (s[i] - r[i]) * fx;
+            top + (bottom - top) * fy
+        })
+    };
+    for y in 0..h {
+        for x in 0..w {
+            // Each pixel out, turned back the other way.
+            let (dx, dy) = (
+                x as f64 + 0.5 - out_width / 2.0,
+                y as f64 + 0.5 - out_height / 2.0,
+            );
+            let sx = dx * cos + dy * sin + width / 2.0;
+            let sy = -dx * sin + dy * cos + height / 2.0;
+            let [r, g, b, a] = read(sx, sy);
+            if a > 0.0 {
+                let c = |c: f64| (c / a).round().clamp(0.0, 255.0) as u8;
+                pixels[y * w + x] = [c(r), c(g), c(b), a.round().clamp(0.0, 255.0) as u8];
+            }
+        }
+    }
+    Picture {
+        width: w,
+        height: h,
+        pixels,
+    }
+}
+
+/// Puts some room around a picture, then an outline and a glow behind it.
+/// Sizes are in the picture's pixels.
+fn decorate(
+    picture: &Picture,
+    room: usize,
+    outline: Option<([u8; 4], f64)>,
+    glow: Option<([u8; 4], f64)>,
+) -> Picture {
+    let (width, height) = (picture.width + 2 * room, picture.height + 2 * room);
+    let mut alpha = vec![0.0f32; width * height];
+    for y in 0..picture.height {
+        for x in 0..picture.width {
+            alpha[(y + room) * width + x + room] =
+                f32::from(picture.pixels[y * picture.width + x][3]) / 255.0;
+        }
+    }
+    // Layers from the bottom up, each with premultiplied colour.
+    let mut out = vec![[0.0f32; 4]; width * height];
+    let mut over = |layer: &dyn Fn(usize) -> [f32; 4]| {
+        for (i, pixel) in out.iter_mut().enumerate() {
+            let top = layer(i);
+            for c in 0..4 {
+                pixel[c] = top[c] + pixel[c] * (1.0 - top[3]);
+            }
+        }
+    };
+    let paint = |[r, g, b, a]: [u8; 4], amount: f32| {
+        let a = f32::from(a) / 255.0 * amount.clamp(0.0, 1.0);
+        [f32::from(r) * a, f32::from(g) * a, f32::from(b) * a, a]
+    };
+    if let Some((colour, size)) = glow {
+        let soft = blur(&alpha, width, height, (size / 2.0).max(1.0) as usize);
+        over(&|i| paint(colour, soft[i] * 1.6));
+    }
+    if let Some((colour, size)) = outline {
+        let far = distance(&alpha, width, height);
+        let size = size as f32;
+        over(&|i| paint(colour, size + 0.5 - far[i]));
+    }
+    over(&|i| {
+        let (x, y) = (i % width, i / width);
+        if x < room || y < room || x >= room + picture.width || y >= room + picture.height {
+            return [0.0; 4];
+        }
+        let [r, g, b, a] = picture.pixels[(y - room) * picture.width + x - room];
+        paint([r, g, b, 255], f32::from(a) / 255.0)
+    });
+    let pixels = out
+        .into_iter()
+        .map(|[r, g, b, a]| {
+            if a <= 0.0 {
+                return [0; 4];
+            }
+            let c = |c: f32| (c / a).round().clamp(0.0, 255.0) as u8;
+            [
+                c(r),
+                c(g),
+                c(b),
+                (a * 255.0).round().clamp(0.0, 255.0) as u8,
+            ]
+        })
+        .collect();
+    Picture {
+        width,
+        height,
+        pixels,
+    }
+}
+
+/// How far each pixel is from one that's at least half solid, roughly.
+fn distance(alpha: &[f32], width: usize, height: usize) -> Vec<f32> {
+    const STRAIGHT: f32 = 1.0;
+    const SLANTED: f32 = std::f32::consts::SQRT_2;
+    let mut far: Vec<f32> = alpha
+        .iter()
+        .map(|&a| if a >= 0.5 { 0.0 } else { f32::MAX / 4.0 })
+        .collect();
+    let mut pass = |ys: Vec<usize>, xs: Vec<usize>, steps: [(isize, isize, f32); 4]| {
+        for &y in &ys {
+            for &x in &xs {
+                let mut best = far[y * width + x];
+                for (dx, dy, cost) in steps {
+                    let (nx, ny) = (x as isize + dx, y as isize + dy);
+                    if nx >= 0 && ny >= 0 && (nx as usize) < width && (ny as usize) < height {
+                        best = best.min(far[ny as usize * width + nx as usize] + cost);
+                    }
+                }
+                far[y * width + x] = best;
+            }
+        }
+    };
+    pass(
+        (0..height).collect(),
+        (0..width).collect(),
+        [
+            (-1, 0, STRAIGHT),
+            (0, -1, STRAIGHT),
+            (-1, -1, SLANTED),
+            (1, -1, SLANTED),
+        ],
+    );
+    pass(
+        (0..height).rev().collect(),
+        (0..width).rev().collect(),
+        [
+            (1, 0, STRAIGHT),
+            (0, 1, STRAIGHT),
+            (1, 1, SLANTED),
+            (-1, 1, SLANTED),
+        ],
+    );
+    far
+}
+
+/// Blurs by averaging over a box three times, which is close to a bell curve.
+fn blur(values: &[f32], width: usize, height: usize, radius: usize) -> Vec<f32> {
+    let mut now = values.to_vec();
+    let mut next = vec![0.0; now.len()];
+    for _ in 0..3 {
+        for (along, count, stride, line) in [(width, height, 1, width), (height, width, width, 1)] {
+            for row in 0..count {
+                let at = |i: usize| row * line + i * stride;
+                let mut sum = 0.0;
+                let span = (2 * radius + 1) as f32;
+                for i in 0..=radius.min(along - 1) {
+                    sum += now[at(i)];
+                }
+                for i in 0..along {
+                    next[at(i)] = sum / span;
+                    if i + radius + 1 < along {
+                        sum += now[at(i + radius + 1)];
+                    }
+                    if i >= radius {
+                        sum -= now[at(i - radius)];
+                    }
+                }
+            }
+            std::mem::swap(&mut now, &mut next);
+        }
+    }
+    now
+}
+
+/// A white shape on nothing, to be coloured by a tint.
+pub(crate) fn draw_shape(kind: ShapeKind) -> Picture {
+    const SIDE: usize = 512;
+    const FINE: usize = 4;
+    // Corners, from 0 to 1 across and down, for the ones with straight sides.
+    let corners: Vec<(f64, f64)> = match kind {
+        ShapeKind::Triangle => vec![(0.5, 0.0), (1.0, 1.0), (0.0, 1.0)],
+        ShapeKind::Diamond => vec![(0.5, 0.0), (1.0, 0.5), (0.5, 1.0), (0.0, 0.5)],
+        ShapeKind::Star => (0..10)
+            .map(|i| {
+                let angle = std::f64::consts::PI * (f64::from(i) / 5.0 - 0.5);
+                let reach = if i % 2 == 0 { 0.5 } else { 0.2 };
+                (0.5 + reach * angle.cos(), 0.52 + reach * angle.sin())
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let inside = |x: f64, y: f64| match kind {
+        ShapeKind::Ellipse => (x - 0.5).powi(2) + (y - 0.5).powi(2) <= 0.25,
+        ShapeKind::Rectangle | ShapeKind::Rounded => true,
+        _ => {
+            // Even-odd: a line to the right crosses the sides an odd number of
+            // times from inside.
+            let mut crossed = false;
+            for i in 0..corners.len() {
+                let (a, b) = (corners[i], corners[(i + 1) % corners.len()]);
+                if (a.1 > y) != (b.1 > y) && x < a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0) {
+                    crossed = !crossed;
+                }
+            }
+            crossed
+        }
+    };
+    let mut pixels = Vec::with_capacity(SIDE * SIDE);
+    let step = 1.0 / (SIDE * FINE) as f64;
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let mut covered = 0;
+            for fy in 0..FINE {
+                for fx in 0..FINE {
+                    let at = |n: usize, f: usize| (n * FINE + f) as f64 * step + step / 2.0;
+                    covered += usize::from(inside(at(x, fx), at(y, fy)));
+                }
+            }
+            pixels.push([255, 255, 255, (covered * 255 / (FINE * FINE)) as u8]);
+        }
+    }
+    Picture {
+        width: SIDE,
+        height: SIDE,
+        pixels,
+    }
 }
 
 /// Picks frames that last for some milliseconds each, so that showing them
@@ -305,16 +587,7 @@ impl Hud {
         } else {
             1.0
         };
-        let frames = fit_clip(clip, Shape { ratio, ..shape }).ok_or(AssetError::NotAPicture)?;
-        let file = write_vtf(&frames).ok_or(AssetError::NotAPicture)?;
-        let moves = if frames.len() > 1 {
-            format!(
-                "\t\"Proxies\"\n\t{{\n\t\t\"AnimatedTexture\"\n\t\t{{\n\t\t\t\"animatedTextureVar\"\t\"$basetexture\"\n\t\t\t\"animatedTextureFrameNumVar\"\t\"$frame\"\n\t\t\t\"animatedTextureFrameRate\"\t\"{}\"\n\t\t}}\n\t}}\n",
-                (clip.rate * 1000.0).round() / 1000.0
-            )
-        } else {
-            String::new()
-        };
+        let (file, moves) = picture_files(clip, Shape { ratio, ..shape })?;
         let name = match name.rsplit_once('.') {
             Some((before, end)) if end.len() <= 4 && !before.is_empty() => before,
             _ => name,
@@ -332,17 +605,117 @@ impl Hud {
                 Some(there) if there == file => return Ok(name),
                 Some(_) => {}
                 None => {
-                    let material = format!(
-                        "\"UnlitGeneric\"\n{{\n\t\"$baseTexture\"\t\"vgui/{name}\"\n\t\"$translucent\"\t\"1\"\n\t\"$vertexcolor\"\t\"1\"\n\t\"$no_fullbright\"\t\"1\"\n\t\"$ignorez\"\t\"1\"\n{moves}}}\n"
-                    );
                     self.put(&path, Some(file));
                     let path = format!("materials/vgui/{name}.vmt");
-                    self.put(&path, Some(material.into_bytes()));
+                    self.put(&path, Some(material(&name, &moves).into_bytes()));
                     return Ok(name);
                 }
             }
         }
         unreachable!("there's always another number")
+    }
+
+    /// Changes how one of the pictures that [`Self::add_picture`] made looks:
+    /// turned, outlined or glowing. Each starts again from the original, so
+    /// nothing is lost along the way. `width` and `height` are its place now.
+    /// Returns its new name and the size of its new place, which has the same
+    /// middle.
+    pub(crate) fn restyle_picture(
+        &mut self,
+        name: &str,
+        [width, height]: [f64; 2],
+        change: Restyle,
+    ) -> Result<(String, [f64; 2]), AssetError> {
+        let now = crate::pictures::looks(self, name).unwrap_or(Looks {
+            source: name.to_owned(),
+            ratio: width / height.max(1.0),
+            degrees: 0.0,
+            outline: None,
+            glow: None,
+            inner: [1.0, 1.0],
+        });
+        // How big the original would be now, upright and without effects.
+        let (sin, cos) = now.degrees.to_radians().sin_cos();
+        let ratio = now.ratio.max(0.01);
+        let inner_width = width * now.inner[0];
+        let upright = inner_width / (cos.abs() + sin.abs() / ratio);
+        let size = [upright, upright / ratio];
+        let px = |fraction: f64| fraction * upright;
+        let degrees = change.degrees.unwrap_or(now.degrees).rem_euclid(360.0);
+        let degrees = (degrees * 10.0).round() / 10.0 % 360.0;
+        let effect = |old: Option<([u8; 4], f64)>, new: Option<Option<([u8; 4], f64)>>| match new {
+            Some(new) => new.filter(|(c, size)| c[3] > 0 && *size > 0.0),
+            None => old.map(|(c, fraction)| (c, px(fraction))),
+        };
+        let outline = effect(now.outline, change.outline);
+        let glow = effect(now.glow, change.glow);
+
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let inner = [
+            size[0] * cos.abs() + size[1] * sin.abs(),
+            size[0] * sin.abs() + size[1] * cos.abs(),
+        ];
+        // Room around it for the effects, in pixels on screen.
+        let room = outline
+            .map_or(0.0, |(_, size)| size)
+            .max(glow.map_or(0.0, |(_, size)| size * 1.5));
+        let outside = [inner[0] + 2.0 * room, inner[1] + 2.0 * room];
+        if degrees == 0.0 && outline.is_none() && glow.is_none() {
+            return Ok((now.source, size));
+        }
+        let clip = self.clip(&now.source).ok_or(AssetError::NotAPicture)?;
+        let frames: Vec<Picture> = clip
+            .frames
+            .iter()
+            .map(|frame| {
+                let turned = turn(frame, ratio, degrees);
+                // Pixels of the picture for each pixel on screen.
+                let scale = turned.width as f64 / inner[0].max(1.0);
+                let with =
+                    |effect: Option<([u8; 4], f64)>| effect.map(|(c, size)| (c, size * scale));
+                decorate(
+                    &turned,
+                    (room * scale).round() as usize,
+                    with(outline),
+                    with(glow),
+                )
+            })
+            .collect();
+        let styled = Clip {
+            frames,
+            rate: clip.rate,
+        };
+        let shape = Shape {
+            ratio: outside[0] / outside[1].max(0.01),
+            fill: false,
+        };
+        let (file, moves) = picture_files(&styled, shape)?;
+        let fraction = |effect: Option<([u8; 4], f64)>| {
+            effect.map_or("0 0 0 0 0".to_owned(), |([r, g, b, a], size)| {
+                format!("{r} {g} {b} {a} {}", size / upright)
+            })
+        };
+        let looks = format!(
+            "\t\"%source\"\t\"{}\"\n\t\"%shape\"\t\"{ratio}\"\n\t\"%rotation\"\t\"{degrees}\"\n\t\"%outline\"\t\"{}\"\n\t\"%glow\"\t\"{}\"\n\t\"%inner\"\t\"{} {}\"\n",
+            now.source,
+            fraction(outline),
+            fraction(glow),
+            inner[0] / outside[0],
+            inner[1] / outside[1],
+        );
+        // The same looks always get the same name.
+        let mut hash: u32 = 0x811c_9dc5;
+        for byte in looks.bytes() {
+            hash = (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+        }
+        let new = format!("{}_s{hash:08x}", now.source);
+        self.put(&format!("materials/vgui/{new}.vtf"), Some(file));
+        let material = material(&new, &format!("{looks}{moves}"));
+        self.put(
+            &format!("materials/vgui/{new}.vmt"),
+            Some(material.into_bytes()),
+        );
+        Ok((new, outside))
     }
 
     /// Copies a font into the HUD, unless it has one with the same name.

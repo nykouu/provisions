@@ -9,23 +9,62 @@ import { FileView } from './FileView';
 import { FontPicker } from './FontPicker';
 import { loadHudFonts } from './fonts';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { Button, Checkbox, ElementRow, IconButton, Notice, RatioPreview, Tabs } from './kit/kit';
+import { Button, Checkbox, IconButton, Notice, RatioPreview, Tabs } from './kit/kit';
 import { Scene, warnings, type Eyes } from './scene';
 import { MomentBar, USUAL } from './MomentBar';
-import { Stage, type Move, type Spot } from './Stage';
+import { AskShape } from './Shapes';
+import { SideList } from './SideList';
+import { Snapshot, Stage, type Move, type Spot } from './Stage';
 import { SHAPES, useEditor } from './useEditor';
 
 /** The two that people change most have tabs, and the rest are in a list. */
 const TABS: Record<string, api.Kind> = { 'In-game': 'main-hud', 'Main menu': 'main-menu' };
-const MORE: Record<string, api.Kind> = {
-  Scoreboard: 'scoreboard',
-  'Class select': 'class-select',
-  'Team select': 'team-select',
-  Spectating: 'spectating',
-  'Spectating a tournament': 'tournament',
-  'After dying': 'freeze-cam',
-  'Round results': 'round-end',
+/** The rest, in groups. */
+const GROUPS: Record<string, Record<string, api.Kind>> = {
+  'Match screens': {
+    Scoreboard: 'scoreboard',
+    'Class select': 'class-select',
+    'Team select': 'team-select',
+    Spectating: 'spectating',
+    'Spectating a tournament': 'tournament',
+    'After dying': 'freeze-cam',
+    'Round results': 'round-end',
+    'Waiting for players': 'waiting',
+    'Round goal': 'team-goal',
+    'Sudden death': 'stalemate',
+    'Teams switching sides': 'team-switch',
+    'Match summary': 'match-summary',
+  },
+  'In-game menus': {
+    'Build menu': 'build-menu',
+    'Destroy menu': 'destroy-menu',
+    'Disguise menu': 'disguise-menu',
+    'Taunt menu': 'taunt-menu',
+    Vote: 'vote',
+  },
+  'Joining a server': {
+    'Map info': 'map-info',
+    'Server message': 'server-message',
+    'Loading screen': 'loading',
+  },
+  Items: {
+    Items: 'items',
+    Loadout: 'loadout',
+    Backpack: 'backpack',
+    Crafting: 'crafting',
+    'Mann Co. Store': 'store',
+    Trading: 'trading',
+    'New item': 'new-item',
+    'Item picker': 'item-picker',
+  },
+  Menus: {
+    'Find a game': 'find-game',
+    'Advanced options': 'advanced-options',
+    Achievements: 'achievements',
+    Contracts: 'contracts',
+  },
 };
+const MORE: Record<string, api.Kind> = Object.assign({}, ...Object.values(GROUPS));
 const SCREENS = { ...TABS, ...MORE };
 
 const sceneFor = (view: api.View, shape: number, eyes: Eyes) =>
@@ -39,6 +78,7 @@ type Asking =
   | { what: 'switch'; rivals: string[] }
   | { what: 'ready'; restart: boolean }
   | { what: 'words'; of: api.Element | null; at: [number, number] | null; title: string }
+  | { what: 'shape'; of: api.Element | null; at: [number, number] | null }
   | { what: 'reword'; id: string; old: string }
   | { what: 'font'; id: string; words: string; family: string };
 
@@ -58,7 +98,6 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
   const [selected, setSelected] = useState<string | null>(null);
   const [big, setBig] = useState(false);
   const [advanced, setAdvanced] = useState(false);
-  const [rest, setRest] = useState(false);
   const [file, setFile] = useState<{ file: string; line: number } | null>(null);
   const [moment, setMoment] = useState(USUAL);
   const [pretending, setPretending] = useState(false);
@@ -77,14 +116,13 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
   const small = useMemo(() => loaded?.small.map((view, i) => sceneFor(view, i, eyes)), [loaded, eyes]);
   const problems = useMemo(() => warnings(small ?? []), [small]);
   const choice = selected ? scene?.byId.get(selected) : undefined;
-  const group = choice && scene?.groupOf(choice);
 
   // Something new is chosen right away, ready to be put in its place.
   const before = useRef<ReadonlySet<string> | null>(null);
   const expectNew = () => (before.current = new Set(loaded?.view.elements.map((e) => e.id)));
-  const add = (e: api.Element | null, area: api.Area, words: string, path: string | null) => {
+  const add = (e: api.Element | null, area: api.Area, words: string, path: string | null, shape?: api.ShapeKind) => {
     expectNew();
-    void change({ do: 'add', id: e?.id ?? '', area, words }, '', path);
+    void change({ do: 'add', id: e?.id ?? '', area, words, shape }, '', path);
   };
   useEffect(() => {
     const known = before.current;
@@ -214,6 +252,7 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
   };
   const addWords = (e: api.Element | null, at: [number, number] | null = null) =>
     setAsking({ what: 'words', of: e, at, title: e ? `Add text to ${scene!.groupOf(e).name}` : 'Add text' });
+  const addShape = (e: api.Element | null, at: [number, number] | null = null) => setAsking({ what: 'shape', of: e, at });
   const usePicture = (e: api.Element, path: string) => {
     // A picture takes the place of a 3D backdrop, as something new.
     if (e.picture?.name.startsWith('model:')) expectNew();
@@ -231,6 +270,7 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
     const fresh: Item[] = [
       { label: spot ? 'Add an image here' : 'Add an image', onPick: () => void addPicture(null, spot ?? undefined) },
       { label: spot ? 'Add text here' : 'Add text', onPick: () => addWords(null, spot) },
+      { label: spot ? 'Add a shape here' : 'Add a shape', onPick: () => addShape(null, spot) },
     ];
     const history: Item[] = [
       { label: 'Undo', keys: 'Ctrl Z', disabled: !status.can_undo, onPick: () => void undo() },
@@ -340,31 +380,9 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
     setTab(name);
     setSelected(null);
   };
-  const row = (e: api.Element) => (
-    <div
-      key={e.id}
-      onContextMenu={(event) => {
-        event.preventDefault();
-        setSelected(e.id);
-        // The keyboard can open this too, and then there's no pointer.
-        const box = event.currentTarget.getBoundingClientRect();
-        const at: [number, number] =
-          event.clientX || event.clientY ? [event.clientX, event.clientY] : [box.left + 20, box.bottom];
-        setMenu({ id: e.id, spot: { window: at, screen: [-1, -1] } });
-      }}
-    >
-      <ElementRow
-        name={e.name}
-        note={e.note || undefined}
-        selected={group === e}
-        visible={scene!.isOn(e)}
-        onSelect={() => setSelected(e.id)}
-        onVisible={(on) => setEyes({ ...eyes, [e.id]: on })}
-      />
-    </div>
-  );
-  const main = scene?.view.main.map((id) => scene.byId.get(id)!) ?? [];
-  const others = scene?.view.elements.filter((e) => !e.parent && !scene.view.main.includes(e.id)) ?? [];
+  const main = scene?.view.main.map((id) => scene.byId.get(id)!).filter((e) => !e.effect_of) ?? [];
+  const others =
+    scene?.view.elements.filter((e) => !e.parent && !e.effect_of && !scene.view.main.includes(e.id)) ?? [];
   // A HUD has two layouts, and TF2 only shows one of them.
   const unseen =
     compact === hud.plays_compact
@@ -389,8 +407,12 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
               <option value="" disabled>
                 More screens
               </option>
-              {Object.keys(MORE).map((name) => (
-                <option key={name}>{name}</option>
+              {Object.entries(GROUPS).map(([group, list]) => (
+                <optgroup key={group} label={group}>
+                  {Object.keys(list).map((name) => (
+                    <option key={name}>{name}</option>
+                  ))}
+                </optgroup>
               ))}
             </select>
           </span>
@@ -412,14 +434,17 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
           <aside aria-label="On this screen" className="hk-panel list">
             <h2 className="hk-caps">On this screen</h2>
             <p className="hint">The eyes only change this preview.</p>
-            {main.map(row)}
-            {others.length > 0 && (
-              <>
-                <button type="button" className="more" aria-expanded={rest} onClick={() => setRest(!rest)}>
-                  {rest ? 'Show less' : `${others.length} more`}
-                </button>
-                {rest && others.map(row)}
-              </>
+            {scene && (
+              <SideList
+                scene={scene}
+                kind={TABS[tab] ?? MORE[tab]!}
+                main={main}
+                others={others}
+                selected={selected}
+                onSelect={setSelected}
+                onMenu={(id, at) => setMenu({ id, spot: { window: at, screen: [-1, -1] } })}
+                onVisible={(id, on) => setEyes({ ...eyes, [id]: on })}
+              />
             )}
           </aside>
         )}
@@ -458,6 +483,7 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
               move={move}
               onMove={setMove}
               onDrop={drop}
+              onRotate={(id, degrees) => void change({ do: 'rotate', id, degrees }, `rotate ${id}`)}
               onMenu={(id, spot) => setMenu({ id, spot })}
               tools={zoomTools}
               locate={locate}
@@ -476,11 +502,12 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
                   key={s.name}
                   ratio={s.name}
                   selected={i === shape}
-                  boxes={small[i]!.boxes()}
                   problem={problems[i]}
-                  note="Nothing off screen"
+                  note="No problems found"
                   onClick={() => setShape(i)}
-                />
+                >
+                  <Snapshot scene={small[i]!} kind={loaded!.kind} width={s.width} height={s.height} tall={96} />
+                </RatioPreview>
               ))}
             </section>
           )}
@@ -507,6 +534,7 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
               onPicture={changePicture}
               onAddPicture={addPicture}
               onAddWords={addWords}
+              onAddShape={addShape}
               onFont={openFont}
               custom={hud.folder !== null}
               advanced={advanced}
@@ -536,6 +564,16 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
           at={menu.spot.window}
           groups={menuFor(menu.id ? scene?.byId.get(menu.id) : undefined, menu.spot.screen[0] < 0 ? null : menu.spot.screen)}
           onClose={() => setMenu(null)}
+        />
+      )}
+      {asking?.what === 'shape' && (
+        <AskShape
+          onPick={(shape) => {
+            const wide = shape === 'rectangle' || shape === 'rounded';
+            add(asking.of, spotIn(asking.of, wide ? 120 : 60, 60, asking.at), '', null, shape);
+            setAsking(null);
+          }}
+          onCancel={() => setAsking(null)}
         />
       )}
       {asking?.what === 'words' && (

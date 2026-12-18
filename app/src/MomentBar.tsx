@@ -1,6 +1,6 @@
 // Chooses what's going on in the match that the preview shows.
 import type { Moment } from './api';
-import { Segmented, Select, TextField } from './kit/kit';
+import { Checkbox, Segmented, Select, TextField } from './kit/kit';
 
 export const USUAL: Moment = { class: 'soldier', red: false, health: null, ammo: null, mode: 'points' };
 
@@ -22,7 +22,36 @@ const MODES: Record<string, string> = {
   'Payload Race': 'payload-race',
   'King of the Hill': 'king-of-the-hill',
   'Waiting for a tournament': 'tournament',
+  'Mann vs. Machine': 'mann-vs-machine',
+  Arena: 'arena',
+  'PASS Time': 'pass-time',
+  Halloween: 'halloween',
+  'Robot Destruction': 'robot-destruction',
+  'Player Destruction': 'player-destruction',
 };
+/** What each class can hold that has a meter, as the game's code pairs them. */
+const HOLDING: Record<string, Record<string, string>> = {
+  scout: {
+    'Bonk or Mad Milk': 'scout',
+    'Sandman or Wrap Assassin': 'plain',
+    'Soda Popper or Baby Face': 'soda-popper',
+    'Flying Guillotine': 'cleaver',
+  },
+  soldier: { 'Buff Banner': 'plain', 'Cow Mangler': 'particle-cannon', 'Righteous Bison': 'ray-gun', 'Air Strike': 'demoman' },
+  pyro: { Flamethrower: 'pyro', 'Thermal Thruster': 'rocket-pack', Manmelter: 'engineer' },
+  demoman: { Eyelander: 'demoman', Shield: 'shield' },
+  heavy: { Minigun: 'heavy' },
+  engineer: { 'Frontier Justice': 'engineer', 'Pomson 6000': 'pomson' },
+  medic: { 'Medi Gun': 'scout', 'Vita-Saw': 'organs' },
+  sniper: { "Hitman's Heatmaker": 'sniper-focus', 'Bazaar Bargain': 'sniper', Jarate: 'plain' },
+  spy: { 'Cloak watch': 'plain', Diamondback: 'spy', 'Spy-cicle': 'spy-knife', Sapper: 'sapper' },
+};
+const holdingFor = (cls: string): Record<string, string> => ({
+  Nothing: 'nothing',
+  ...HOLDING[cls],
+  'A killstreak weapon': 'killstreak',
+});
+
 const nameOf = (names: Record<string, string>, value: string) =>
   Object.keys(names).find((name) => names[name] === value);
 
@@ -40,7 +69,7 @@ export function MomentBar({ moment, onChange }: { moment: Moment; onChange: (mom
         label="Class"
         options={Object.keys(CLASSES)}
         value={nameOf(CLASSES, moment.class)}
-        onChange={(name) => set({ class: CLASSES[name]!, health: null, ammo: null })}
+        onChange={(name) => set({ class: CLASSES[name]!, health: null, ammo: null, holding: 'nothing', disguised: false })}
       />
       <Segmented
         label="Team"
@@ -60,6 +89,16 @@ export function MomentBar({ moment, onChange }: { moment: Moment; onChange: (mom
         value={moment.ammo?.toString() ?? ''}
         onChange={(typed) => set({ ammo: number(typed) })}
       />
+      <Select
+        label="Holding"
+        options={Object.keys(holdingFor(moment.class))}
+        value={nameOf(holdingFor(moment.class), moment.holding ?? 'nothing') ?? 'Nothing'}
+        onChange={(name) => set({ holding: holdingFor(moment.class)[name]! })}
+      />
+      <Checkbox label="Aiming at someone" checked={!!moment.aiming} onChange={(aiming: boolean) => set({ aiming })} />
+      {moment.class === 'spy' && (
+        <Checkbox label="Disguised" checked={!!moment.disguised} onChange={(disguised: boolean) => set({ disguised })} />
+      )}
       <Select
         label="Map"
         options={Object.keys(MODES)}

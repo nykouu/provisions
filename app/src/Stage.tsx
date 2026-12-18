@@ -14,7 +14,46 @@ export interface Move {
   id: string;
   from: Area;
   to: Area;
+  /** Clockwise degrees, if it's being turned instead. */
+  turn?: number;
 }
+
+/** Which handle: -1, 0 or 1 across and down, from the middle. */
+type Handle = [across: -1 | 0 | 1, down: -1 | 0 | 1];
+const CORNERS: Handle[] = [
+  [-1, -1],
+  [1, -1],
+  [1, 1],
+  [-1, 1],
+];
+const SIDES: Handle[] = [
+  [0, -1],
+  [1, 0],
+  [0, 1],
+  [-1, 0],
+];
+const CURSORS: Record<string, string> = {
+  '-1,-1': 'nwse-resize',
+  '1,1': 'nwse-resize',
+  '1,-1': 'nesw-resize',
+  '-1,1': 'nesw-resize',
+  '0,-1': 'ns-resize',
+  '0,1': 'ns-resize',
+  '-1,0': 'ew-resize',
+  '1,0': 'ew-resize',
+};
+/** How far above the top the rotation handle is, in real pixels. */
+const STALK = 26;
+
+/** Whether the game can turn its image, and whether to any angle. */
+export function turning(e: Element): 'free' | 'quarters' | null {
+  const control = e.control?.toLowerCase();
+  if (!e.picture || e.locked || e.by_game || (control !== 'imagepanel' && control !== 'ctfimagepanel')) return null;
+  return e.picture.name.startsWith('replay/thumbnails/') ? 'free' : 'quarters';
+}
+
+/** How far it's turned now, clockwise. */
+const angleOf = (e: Element) => (e.picture ? e.picture.degrees || e.picture.turns * 90 : 0);
 
 interface Props {
   scene: Scene;
@@ -26,6 +65,7 @@ interface Props {
   move: Move | null;
   onMove: (move: Move | null) => void;
   onDrop: (move: Move) => void;
+  onRotate: (id: string, degrees: number) => void;
   onSelect: (id: string | null) => void;
   /** A right click on something, or on nothing, at a place on the screen. */
   onMenu: (id: string | null, spot: Spot) => void;
@@ -58,7 +98,7 @@ interface Look {
 const WHOLE: Look = { zoom: 1, x: 0, y: 0 };
 
 export function Stage(props: Props) {
-  const { scene, kind, width, height, selected, move, onMove, onDrop, onSelect, onMenu, tools, locate } = props;
+  const { scene, kind, width, height, selected, move, onMove, onDrop, onRotate, onSelect, onMenu, tools, locate } = props;
   const room = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const [space, setSpace] = useState<[width: number, height: number]>([width / 2, height / 2]);
@@ -173,7 +213,8 @@ export function Stage(props: Props) {
     window.addEventListener('pointercancel', stop);
   };
 
-  const movingId = move?.id;
+  const movingId = move?.turn === undefined ? move?.id : undefined;
+  const spinning = move?.turn !== undefined ? move : null;
   const [originX, originY] = move?.from ?? [0, 0];
   const things = useMemo(() => {
     const visible = scene.visible();
@@ -188,15 +229,17 @@ export function Stage(props: Props) {
         e={e}
         trim={whole?.has(e.id) ? null : scene.trim(e)}
         label={e.by_game ? scene.label(e) : undefined}
+        quiet={e.by_game && scene.hasStandIns(e)}
         origin={family?.has(e.id) ? `${originX - e.area[0]}px ${originY - e.area[1]}px` : undefined}
+        spin={spinning?.id === e.id ? spinning.turn! - angleOf(e) : undefined}
       />
     ));
-  }, [scene, movingId, originX, originY]);
+  }, [scene, movingId, originX, originY, spinning?.id, spinning?.turn]);
 
   const choice = selected ? scene.byId.get(selected) : undefined;
   const extent = move && move.id === selected ? move.to : choice && scene.extent(choice);
 
-  const start = (event: PointerEvent, how: 'move' | 'size') => {
+  const start = (event: PointerEvent, how: 'move' | Handle | 'turn') => {
     if (event.button !== 0 || !stage.current) return;
     event.stopPropagation();
     const at = placeOf;
@@ -204,7 +247,7 @@ export function Stage(props: Props) {
 
     // Pressing on what's already chosen moves it. Letting go without moving
     // goes one step deeper instead.
-    const hit = how === 'size' ? choice : scene.pick(startX, startY, selected);
+    const hit = how !== 'move' ? choice : scene.pick(startX, startY, selected);
     const keep = !!choice && !!hit && scene.family(choice).has(hit.id);
     const target = keep ? choice : hit;
     if (!target) {
@@ -226,24 +269,36 @@ export function Stage(props: Props) {
       // A backdrop has to be chosen first, or it would move by accident.
       if (target.locked || (!keep && scene.covers(target))) return;
       const loose = e.altKey;
-      let to: Area;
+      let to: Area = from;
       let snapped: typeof lines = [undefined, undefined];
-      if (how === 'move') {
+      let turn: number | undefined;
+      if (how === 'turn') {
+        // The handle starts straight above the middle.
+        const [cx, cy] = [from[0] + from[2] / 2, from[1] + from[3] / 2];
+        const pointing = (Math.atan2(y - cy, x - cx) * 180) / Math.PI + 90;
+        const step = turning(target) !== 'free' ? 90 : e.shiftKey ? 15 : 1;
+        turn = (((Math.round(pointing / step) * step) % 360) + 360) % 360;
+      } else if (how === 'move') {
         const h = loose ? { at: from[0] + dx, line: undefined } : snap(from[0] + dx, from[2], across, reach);
         const v = loose ? { at: from[1] + dy, line: undefined } : snap(from[1] + dy, from[3], down, reach);
         to = [h.at, v.at, from[2], from[3]];
         snapped = [h.line, v.line];
       } else {
-        let wide = Math.max(from[2] + dx, 8);
-        let tall = Math.max(from[3] + dy, 8);
+        const [across, down] = how;
+        // Alt grows both ways from the middle, like in image editors.
+        const both = e.altKey ? 2 : 1;
+        let wide = Math.max(from[2] + dx * across * both, 4);
+        let tall = Math.max(from[3] + dy * down * both, 4);
         // Groups keep their shape, or what's in them would look squashed.
-        if (!free || e.shiftKey) {
-          const factor = Math.max(wide / from[2], tall / from[3], 0.2);
+        if ((!free || e.shiftKey) && across !== 0 && down !== 0) {
+          const factor = Math.max(wide / from[2], tall / from[3], 0.05);
           [wide, tall] = [from[2] * factor, from[3] * factor];
         }
-        to = [from[0], from[1], wide, tall];
+        const side = (start: number, size: number, now: number, way: number) =>
+          e.altKey ? start + (size - now) / 2 : way < 0 ? start + size - now : start;
+        to = [side(from[0], from[2], wide, across), side(from[1], from[3], tall, down), wide, tall];
       }
-      latest = { id: target.id, from, to };
+      latest = { id: target.id, from, to, turn };
       setLines(snapped);
       onMove(latest);
     };
@@ -254,7 +309,10 @@ export function Stage(props: Props) {
       window.removeEventListener('keydown', escape, true);
       setLines([undefined, undefined]);
       if (!dropped) onMove(null);
-      else if (latest) onDrop(latest);
+      else if (latest?.turn !== undefined) {
+        onMove(null);
+        if (latest.turn !== angleOf(target)) onRotate(target.id, latest.turn);
+      } else if (latest) onDrop(latest);
       else if (keep && how === 'move' && hit) onSelect(hit.id);
     };
     const drop = () => stop(true);
@@ -280,7 +338,7 @@ export function Stage(props: Props) {
   };
 
   const style: Record<string, string | number> = { width, height, transform: `scale(${scale})` };
-  if (move) {
+  if (move && move.turn === undefined) {
     style['--dx'] = `${move.to[0] - move.from[0]}px`;
     style['--dy'] = `${move.to[1] - move.from[1]}px`;
     style['--kx'] = move.to[2] / move.from[2];
@@ -314,12 +372,12 @@ export function Stage(props: Props) {
         role="img"
         aria-label={`Preview at ${width} by ${height}. Use the list to choose something with the keyboard, then the arrow keys to move it.`}
       >
-        {kind === 'main-menu' ? <Menu picture={scene.view.backdrop} /> : backdrop === 'room' && <img src={roomPicture} alt="" draggable={false} />}
+        {kind === 'main-menu' || kind === 'find-game' ? <Menu picture={scene.view.backdrop} /> : backdrop === 'room' && <img src={roomPicture} alt="" draggable={false} />}
         {/* Drawn at the game's real size, then shrunk, so sums stay exact. */}
         <div className="screen" style={style}>
           {things}
         </div>
-        {choice && extent && (
+        {choice && extent && move?.turn === undefined && (
           <div className="frame">
             <SelectionFrame
               box={percent(extent, width, height)}
@@ -330,11 +388,19 @@ export function Stage(props: Props) {
             />
           </div>
         )}
-        {choice && extent && !choice.locked && (
-          <div
-            className="grip-hit"
-            style={{ left: (extent[0] + extent[2]) * scale, top: (extent[1] + extent[3]) * scale }}
-            onPointerDown={(e) => start(e, 'size')}
+        {choice && extent && (
+          <Handles
+            box={extent.map((n) => n * scale) as Area}
+            handles={
+              choice.locked
+                ? []
+                : choice.by_game || scene.parts(choice.id).length === 0
+                  ? [...CORNERS, ...SIDES]
+                  : CORNERS
+            }
+            turn={turning(choice) ? (move?.turn ?? angleOf(choice)) : null}
+            turning={move?.turn !== undefined}
+            onGrab={start}
           />
         )}
       </div>
@@ -342,7 +408,80 @@ export function Stage(props: Props) {
   );
 }
 
+/** The game's screen, small and still, for the screen-shape previews. */
+export function Snapshot({ scene, kind, width, height, tall }: { scene: Scene; kind: Kind; width: number; height: number; tall: number }) {
+  const { backdrop } = usePreferences();
+  const scale = tall / height;
+  const things = useMemo(() => {
+    const visible = scene.visible();
+    return [...visible.filter((e) => e.by_game), ...visible.filter((e) => !e.by_game)].map((e) => (
+      <Thing key={e.id} e={e} trim={scene.trim(e)} label={undefined} origin={undefined} spin={undefined} quiet={e.by_game && scene.hasStandIns(e)} />
+    ));
+  }, [scene]);
+  return (
+    <span className="stage snapshot" style={{ width: width * scale, height: tall }}>
+      {kind === 'main-menu' || kind === 'find-game' ? <Menu picture={scene.view.backdrop} /> : backdrop === 'room' && <img src={roomPicture} alt="" draggable={false} />}
+      <span className="screen" style={{ width, height, transform: `scale(${scale})` }}>
+        {things}
+      </span>
+    </span>
+  );
+}
+
 const css = ([r, g, b, a]: Colour) => `rgba(${r},${g},${b},${a / 255})`;
+
+interface HandlesProps {
+  /** Where the outline goes, in real pixels on the stage. */
+  box: Area;
+  handles: Handle[];
+  /** How far the image is turned, if it can be. */
+  turn: number | null;
+  /** Whether it's being turned now. */
+  turning: boolean;
+  onGrab: (event: PointerEvent, how: Handle | 'turn') => void;
+}
+
+/**
+ * An outline with handles of the same size at any zoom. Each handle is the
+ * thing that's pressed, so what's seen and what's grabbed can't drift apart.
+ */
+function Handles({ box: [x, y, w, h], handles, turn, turning, onGrab }: HandlesProps) {
+  const [cx, cy] = [x + w / 2, y + h / 2];
+  return (
+    <div className="handles">
+      <div
+        className="outline"
+        style={{ left: x, top: y, width: w, height: h, rotate: turning ? `${turn}deg` : undefined }}
+      />
+      {!turning &&
+        handles.map(([across, down]) => (
+          <span
+            key={`${across},${down}`}
+            className={across && down ? 'handle corner' : 'handle'}
+            style={{ left: cx + (across * w) / 2, top: cy + (down * h) / 2, cursor: CURSORS[`${across},${down}`] }}
+            onPointerDown={(e) => onGrab(e, [across, down])}
+          />
+        ))}
+      {turn !== null && (
+        // Turns with the image while it's dragged.
+        <div className="spinner" style={{ left: cx, top: cy, rotate: `${turning ? turn : 0}deg` }}>
+          <span className="stalk" style={{ height: STALK, bottom: h / 2 }} />
+          <span
+            className="turn"
+            style={{ top: -(h / 2 + STALK) }}
+            title="Turn it. Hold Shift for steps of 15°."
+            onPointerDown={(e) => onGrab(e, 'turn')}
+          />
+          {turning && (
+            <span className="degrees" style={{ top: -(h / 2 + STALK + 30), rotate: `${-turn}deg` }}>
+              {Math.round(turn)}°
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 interface ThingProps {
   e: Element;
@@ -352,12 +491,25 @@ interface ThingProps {
   label: 'left' | 'center' | 'right' | undefined;
   /** Where to grow from, if it's being moved or resized. */
   origin: string | undefined;
+  /** How much more it's being turned, clockwise. */
+  spin: number | undefined;
+  /** Whether stand-ins already show what the game draws here. */
+  quiet?: boolean;
 }
 
-function Thing({ e, trim, label, origin }: ThingProps) {
+function Thing({ e, trim, label, origin, spin, quiet }: ThingProps) {
   const [left, top, width, height] = e.area;
-  const place: Place = { left, top, width, height, transformOrigin: origin, clipPath: trim ? clip(trim) : undefined };
+  const place: Place = {
+    left,
+    top,
+    width,
+    height,
+    transformOrigin: origin,
+    clipPath: trim && spin === undefined ? clip(trim) : undefined,
+    rotate: spin === undefined ? undefined : `${spin}deg`,
+  };
   const thing = origin ? 'thing moving' : 'thing';
+  if (e.by_game && quiet) return <div className={`${thing} by-game quiet`} style={place} />;
   if (e.by_game) {
     return (
       <div className={`${thing} by-game`} style={{ ...place, textAlign: label }}>
@@ -394,6 +546,29 @@ function Picture({ place, picture }: { place: Place; picture: Shown }) {
     );
   }
   if (picture.corners) return <Sliced place={place} url={url} corners={picture.corners} />;
+  if (picture.crop) return <Cropped place={place} url={url} crop={picture.crop} />;
+  if (picture.turns % 4) {
+    // The game turns the image inside its place, so it still fills it.
+    const side = picture.turns % 2 === 1;
+    const [w, h] = side ? [place.height, place.width] : [place.width, place.height];
+    return (
+      <div className={classOf(place)} style={{ ...place, overflow: 'hidden' }}>
+        <div
+          style={{
+            position: 'absolute',
+            left: (place.width - w) / 2,
+            top: (place.height - h) / 2,
+            width: w,
+            height: h,
+            rotate: `${picture.turns * 90}deg`,
+            backgroundImage: `url(${url})`,
+            backgroundSize: picture.stretched ? '100% 100%' : 'auto',
+            backgroundRepeat: picture.tiled ? 'repeat' : 'no-repeat',
+          }}
+        />
+      </div>
+    );
+  }
   return (
     <div
       className={classOf(place)}
@@ -402,6 +577,37 @@ function Picture({ place, picture }: { place: Place; picture: Shown }) {
         backgroundImage: `url(${url})`,
         backgroundSize: picture.stretched ? '100% 100%' : 'auto',
         backgroundRepeat: picture.tiled ? 'repeat' : 'no-repeat',
+      }}
+    />
+  );
+}
+
+/** One picture from a sheet of them, such as a kill icon. */
+function Cropped({ place, url, crop: [x, y, w, h] }: { place: Place; url: string; crop: Area }) {
+  const [size, setSize] = useState<[number, number] | null>(null);
+  useEffect(() => {
+    let wanted = true;
+    const image = new Image();
+    image.src = url;
+    void image.decode().then(
+      () => wanted && setSize([image.naturalWidth, image.naturalHeight]),
+      () => {},
+    );
+    return () => {
+      wanted = false;
+    };
+  }, [url]);
+  if (!size) return null;
+  const [across, down] = [place.width / w, place.height / h];
+  return (
+    <div
+      className={classOf(place)}
+      style={{
+        ...place,
+        backgroundImage: `url(${url})`,
+        backgroundSize: `${size[0] * across}px ${size[1] * down}px`,
+        backgroundPosition: `${-x * across}px ${-y * down}px`,
+        backgroundRepeat: 'no-repeat',
       }}
     />
   );
@@ -479,6 +685,7 @@ interface Place {
   height: number;
   transformOrigin: string | undefined;
   clipPath: string | undefined;
+  rotate?: string;
 }
 
 function Label(props: {
@@ -508,6 +715,7 @@ function Label(props: {
         borderRadius: rounding,
         lineHeight: `${text.pixels}px`,
         whiteSpace: wrap ? 'pre-wrap' : 'pre',
+        ...fontEffects(text),
       }}
     >
       <span style={{ position: 'relative', top: down }}>{text.words}</span>
@@ -515,7 +723,32 @@ function Label(props: {
   );
 }
 
-const PLAIN = { tint: null, stretched: true, tiled: false, corners: null };
+/** What TF2 does to letters, as CSS. */
+function fontEffects({ effects, colour }: Words): React.CSSProperties {
+  const shadows: string[] = [];
+  if (effects.outline) {
+    for (const [x, y] of [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]]) {
+      shadows.push(`${x}px ${y}px 0 #000`);
+    }
+  }
+  if (effects.shadow) shadows.push('1px 1px 0 #000');
+  if (effects.blur > 0) {
+    // Blurred letters glow: the letters themselves go soft.
+    const c = css(colour);
+    const b = effects.blur;
+    return {
+      color: 'transparent',
+      textShadow: `0 0 ${b / 3}px ${c}, 0 0 ${b / 2}px ${c}, 0 0 ${b}px ${c}`,
+      mixBlendMode: effects.additive ? 'plus-lighter' : undefined,
+    };
+  }
+  return {
+    textShadow: shadows.length ? shadows.join(', ') : undefined,
+    mixBlendMode: effects.additive ? 'plus-lighter' : undefined,
+  };
+}
+
+const PLAIN = { tint: null, stretched: true, tiled: false, corners: null, turns: 0, degrees: 0, crop: null };
 
 /** One of the pictures TF2 puts behind its menu, or something plain. */
 function Menu({ picture }: { picture: string | null }) {

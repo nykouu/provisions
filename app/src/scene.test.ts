@@ -24,6 +24,9 @@ const element = (id: string, parent: string | null, area: Area, more: Partial<El
   shared: [],
   source: null,
   settings: [],
+  extras: { shadow: null, glow: null, outline: null },
+  effect_of: null,
+  sample: false,
   ...more,
 });
 
@@ -94,6 +97,27 @@ describe('Scene', () => {
     expect(warnings([at(500), at(400)])).toEqual([undefined, 'health is off screen']);
     // Off screen everywhere is on purpose.
     expect(warnings([at(400), at(300)])).toEqual([undefined, undefined]);
+  });
+
+  it('notices things that run into each other on some shapes', () => {
+    const words = { text: {} as Element['text'] };
+    // One sticks to the left and one to the right, so they meet when it's narrow.
+    const at = (width: number) =>
+      new Scene(
+        {
+          elements: [
+            element('health', null, [10, 10, 100, 40], words),
+            element('ammo', null, [width - 110, 10, 100, 40], words),
+          ],
+          main: ['health', 'ammo'],
+          backdrop: null,
+        },
+        width,
+        500,
+      );
+    expect(warnings([at(1000), at(150)])).toEqual([undefined, 'health runs into ammo']);
+    // Together everywhere is on purpose.
+    expect(warnings([at(150), at(160)])).toEqual([undefined, undefined]);
   });
 });
 

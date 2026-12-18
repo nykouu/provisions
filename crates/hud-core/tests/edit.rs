@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use common::Folder;
-use hud_core::edit::{Change, ChangeError, Painted};
+use hud_core::edit::{Change, ChangeError, Effect, Painted, ShapeKind};
 use hud_core::save::{self, Backups, SaveError};
 use hud_core::view::{describe, Element, Kind, Request, View};
 use hud_core::{Clip, Game, Hud, Moment, Owner, Picture};
@@ -623,6 +623,7 @@ fn pictures_can_be_added_and_taken_out() {
             words: String::new(),
             name: "My Logo.png".into(),
             picture: Some(red().into()),
+            shape: None,
         },
     );
     let view = look(&hud, false);
@@ -664,6 +665,7 @@ fn words_can_be_added() {
         words: "Hello".into(),
         name: String::new(),
         picture: None,
+        shape: None,
     };
     do_it(&mut hud, change);
     let view = look(&hud, false);
@@ -722,6 +724,7 @@ fn things_can_stand_on_their_own() {
             words: words.into(),
             name: "ball.gif".into(),
             picture: Some(moving()),
+            shape: None,
         };
         do_it(&mut hud, change);
     }
@@ -755,6 +758,250 @@ fn things_can_stand_on_their_own() {
     let id = id_of(&hud, "MyImage1");
     do_it(&mut hud, Change::Stack { id, front: true });
     assert!(place(&hud, "MyImage1") > place(&hud, "MyText1"));
+}
+
+#[test]
+fn images_can_be_turned() {
+    let mut files: Vec<_> = FILES[..1]
+        .iter()
+        .chain(&FILES[2..])
+        .chain(OPEN)
+        .copied()
+        .collect();
+    files.push((
+        "tf/custom/Mine/resource/ui/hudmatchstatus.res",
+        "r\n{\n\tLogo\n\t{\n\t\tControlName\tImagePanel\n\t\txpos\t100\n\t\typos\t100\n\
+         \t\twide\t40\n\t\ttall\t20\n\t\timage\tsomething\n\t}\n}\n",
+    ));
+    let folder = Folder::new("turn", &files);
+    let mut hud = mine(&folder);
+
+    // The game turns its own pictures by quarters, and the place turns too.
+    let logo = id_of(&hud, "Logo");
+    let before = area(&hud, "Logo");
+    let turn = |hud: &mut Hud, id: &str, degrees: f64| {
+        let id = id.to_owned();
+        do_it(hud, Change::Rotate { id, degrees });
+    };
+    turn(&mut hud, &logo, 85.0);
+    let after = area(&hud, "Logo");
+    assert_eq!((after[2], after[3]), (before[3], before[2]));
+    let centre = |a: [i32; 4]| [a[0] * 2 + a[2], a[1] * 2 + a[3]];
+    assert!(centre(after)
+        .iter()
+        .zip(centre(before))
+        .all(|(a, b)| (a - b).abs() <= 4));
+    let view = look(&hud, false);
+    assert_eq!(find(&view, "Logo").picture.as_ref().unwrap().turns, 1);
+    turn(&mut hud, &logo, 180.0);
+    assert_eq!(
+        (area(&hud, "Logo")[2], area(&hud, "Logo")[3]),
+        (before[2], before[3])
+    );
+    let text = hud.text("resource/ui/hudmatchstatus.res").unwrap();
+    assert!(text.contains("\"rotation\"\t\"3\""), "{text}");
+
+    // An image of its own can be turned to any angle.
+    let change = Change::Add {
+        id: String::new(),
+        area: [300.0, 200.0, 200.0, 100.0],
+        words: String::new(),
+        name: "flag.png".into(),
+        picture: Some(red().into()),
+        shape: None,
+    };
+    do_it(&mut hud, change);
+    let id = id_of(&hud, "MyImage1");
+    let first = area(&hud, "MyImage1");
+    turn(&mut hud, &id, 30.0);
+    let view = look(&hud, false);
+    let image = find(&view, "MyImage1");
+    let shown = image.picture.as_ref().unwrap();
+    assert_eq!((shown.degrees, shown.name.contains("flag_s")), (30.0, true));
+    // 200 by 100 turned a twelfth of the way round needs about 223 by 187.
+    let [_, _, w, h] = image.area;
+    assert!((w - 223).abs() <= 4 && (h - 187).abs() <= 4, "{w} by {h}");
+    let turned = hud.picture(&shown.name).unwrap();
+    assert_eq!(turned.pixels[0][3], 0, "the corners are clear");
+    // Turning it again starts from the original, and upright is the original.
+    turn(&mut hud, &id, 45.0);
+    turn(&mut hud, &id, 0.0);
+    let view = look(&hud, false);
+    let image = find(&view, "MyImage1");
+    assert!(!image.picture.as_ref().unwrap().name.contains("_s"));
+    assert!(
+        image
+            .area
+            .iter()
+            .zip(first)
+            .all(|(a, b)| (a - b).abs() <= 3),
+        "{:?}",
+        image.area
+    );
+}
+
+#[test]
+fn shapes_and_effects() {
+    let files: Vec<_> = FILES[..1]
+        .iter()
+        .chain(&FILES[2..])
+        .chain(OPEN)
+        .copied()
+        .collect();
+    let folder = Folder::new("effects", &files);
+    let mut hud = mine(&folder);
+    let add = |hud: &mut Hud, shape: Option<ShapeKind>, words: &str, area: [f64; 4]| {
+        let change = Change::Add {
+            id: String::new(),
+            area,
+            words: words.into(),
+            name: "x.png".into(),
+            picture: Some(red().into()),
+            shape,
+        };
+        do_it(hud, change);
+    };
+    add(
+        &mut hud,
+        Some(ShapeKind::Rounded),
+        "",
+        [100.0, 100.0, 80.0, 40.0],
+    );
+    add(
+        &mut hud,
+        Some(ShapeKind::Star),
+        "",
+        [300.0, 100.0, 50.0, 50.0],
+    );
+    add(&mut hud, None, "Hello", [100.0, 300.0, 120.0, 30.0]);
+    let view = look(&hud, false);
+    let rounded = find(&view, "MyShape1");
+    assert_eq!(rounded.fill, Some([236, 227, 203, 255]));
+    assert!(rounded.rounding.iter().all(|&r| r > 0));
+    let star = find(&view, "MyImage1");
+    assert!(star.picture.as_ref().unwrap().name.contains("shape_star"));
+    let drawn = hud.picture(&star.picture.as_ref().unwrap().name).unwrap();
+    // The middle is filled and the corners aren't.
+    let middle = drawn.pixels[drawn.height / 2 * drawn.width + drawn.width / 2];
+    assert_eq!((middle[3], drawn.pixels[0][3]), (255, 0));
+
+    // A shadow is a copy behind, and it follows its original around.
+    let effect = |hud: &mut Hud, raw: &str, effect: Effect| {
+        let id = id_of(hud, raw);
+        do_it(hud, Change::Effect { id, effect });
+    };
+    // A font that these files have.
+    let id = id_of(&hud, "MyText1");
+    let (key, value) = ("font".into(), "Big".into());
+    do_it(&mut hud, Change::Set { id, key, value });
+    let shadow = |colour| Effect::Shadow {
+        colour,
+        distance: 9.0,
+    };
+    effect(&mut hud, "MyText1", shadow(Some([0, 0, 0, 200])));
+    let view = look(&hud, false);
+    let words = find(&view, "MyText1");
+    let copy = find(&view, "MyText1_Shadow");
+    assert_eq!(copy.effect_of.as_deref(), Some(words.id.as_str()));
+    assert_eq!(copy.text.as_ref().unwrap().colour, [0, 0, 0, 200]);
+    let (colour, distance) = words.extras.shadow.unwrap();
+    assert_eq!(colour, [0, 0, 0, 200]);
+    assert!((distance - 9.0).abs() <= 2.0);
+    assert_eq!([copy.area[2], copy.area[3]], [words.area[2], words.area[3]]);
+    let gap = |hud: &Hud| {
+        let [a, b] = [area(hud, "MyText1"), area(hud, "MyText1_Shadow")];
+        [b[0] - a[0], b[1] - a[1], b[2] - a[2], b[3] - a[3]]
+    };
+    let before = gap(&hud);
+    assert!(before[0] > 0 && before[0] == before[1]);
+    shift(&mut hud, "MyText1", 40, -20, false);
+    scale(&mut hud, "MyText1", 1.5);
+    assert_eq!(gap(&hud)[2..], [0, 0], "the copy keeps the same size");
+    assert!(
+        (gap(&hud)[0] - before[0]).abs() <= 4,
+        "and stays as far away"
+    );
+
+    // Glowing words are a blurred copy, and outlined words use the font.
+    effect(
+        &mut hud,
+        "MyText1",
+        Effect::Glow {
+            colour: Some([255, 200, 0, 255]),
+            size: 6.0,
+        },
+    );
+    effect(
+        &mut hud,
+        "MyText1",
+        Effect::Outline {
+            colour: Some([0, 0, 0, 255]),
+            size: 1.0,
+        },
+    );
+    let view = look(&hud, false);
+    let glow = find(&view, "MyText1_Glow").text.as_ref().unwrap();
+    assert_eq!((glow.effects.blur, glow.effects.additive), (6, true));
+    let words = find(&view, "MyText1");
+    assert!(words.text.as_ref().unwrap().effects.outline);
+    assert_eq!(words.extras.glow.map(|g| g.1), Some(6.0));
+
+    // Images of the HUD's own get them drawn in.
+    effect(
+        &mut hud,
+        "MyImage1",
+        Effect::Outline {
+            colour: Some([255, 0, 0, 255]),
+            size: 4.0,
+        },
+    );
+    effect(
+        &mut hud,
+        "MyImage1",
+        Effect::Glow {
+            colour: Some([0, 0, 255, 255]),
+            size: 6.0,
+        },
+    );
+    let view = look(&hud, false);
+    let star = find(&view, "MyImage1");
+    let (_, outline) = star.extras.outline.unwrap();
+    assert!((outline - 4.0).abs() < 0.6, "{outline}");
+    assert!(
+        star.area[2] > 50 && star.area[3] > 50,
+        "there's room for them"
+    );
+
+    // Taking them away leaves things as they were.
+    effect(&mut hud, "MyText1", shadow(None));
+    effect(
+        &mut hud,
+        "MyImage1",
+        Effect::Outline {
+            colour: None,
+            size: 0.0,
+        },
+    );
+    effect(
+        &mut hud,
+        "MyImage1",
+        Effect::Glow {
+            colour: None,
+            size: 0.0,
+        },
+    );
+    let view = look(&hud, false);
+    assert!(view.elements.iter().all(|e| e.raw != "MyText1_Shadow"));
+    let star = find(&view, "MyImage1");
+    assert!(star.picture.as_ref().unwrap().name.ends_with("shape_star"));
+    assert!((star.area[2] - 50).abs() <= 3, "{:?}", star.area);
+    // And taking something out takes its copies too.
+    let id = id_of(&hud, "MyText1");
+    do_it(&mut hud, Change::Remove { id });
+    assert!(look(&hud, false)
+        .elements
+        .iter()
+        .all(|e| !e.raw.starts_with("MyText1")));
 }
 
 #[test]

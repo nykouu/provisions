@@ -18,6 +18,62 @@ pub struct Moment {
     pub charge: Option<i32>,
     /// What kind of map it is.
     pub mode: Mode,
+    /// What they're holding that has a meter, if anything.
+    pub holding: Holding,
+    /// Whether they're aiming at someone, so the game shows who.
+    pub aiming: bool,
+    /// Whether they're a Spy in disguise.
+    pub disguised: bool,
+}
+
+/// Things a player can hold that show a meter, by the file the game uses for
+/// the meter. Weapons that share a meter share a file.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Holding {
+    /// Nothing with a meter.
+    #[default]
+    Nothing,
+    /// The plain meter: the Spy's cloak, the Sandman, the Buff Banner, Jarate.
+    Plain,
+    /// Bonk, Crit-a-Cola, Mad Milk and the Medi Gun.
+    Scout,
+    /// The Soda Popper and the Baby Face's Blaster.
+    SodaPopper,
+    /// The Flying Guillotine.
+    Cleaver,
+    /// The Cow Mangler.
+    ParticleCannon,
+    /// The Righteous Bison.
+    RayGun,
+    /// The Eyelander and the Air Strike.
+    Demoman,
+    /// A Demoman's shield, whose charge has a meter of its own.
+    Shield,
+    /// The flamethrowers.
+    Pyro,
+    /// The Thermal Thruster.
+    RocketPack,
+    /// The miniguns.
+    Heavy,
+    /// The Frontier Justice and the Manmelter.
+    Engineer,
+    /// The Pomson 6000.
+    Pomson,
+    /// The Vita-Saw.
+    Organs,
+    /// The Bazaar Bargain.
+    Sniper,
+    /// The Hitman's Heatmaker.
+    SniperFocus,
+    /// The Diamondback.
+    Spy,
+    /// The Spy-cicle.
+    SpyKnife,
+    /// The sappers.
+    Sapper,
+    /// Any weapon that counts a killstreak.
+    Killstreak,
 }
 
 /// The nine classes.
@@ -54,22 +110,34 @@ pub enum Mode {
     KingOfTheHill,
     /// A tournament match that hasn't started.
     Tournament,
+    /// Mann vs. Machine.
+    MannVsMachine,
+    /// Arena.
+    Arena,
+    /// PASS Time.
+    PassTime,
+    /// A Halloween map, with a boss and spells.
+    Halloween,
+    /// Robot Destruction.
+    RobotDestruction,
+    /// Player Destruction.
+    PlayerDestruction,
 }
 
 impl Class {
-    /// What the game calls its pictures, its usual health, what's loaded and
-    /// spare for its first weapon, and the file for its item meter.
-    fn facts(self) -> (&'static str, i32, i32, Option<i32>, &'static str) {
+    /// What the game calls its pictures, its usual health, and what's loaded
+    /// and spare for its first weapon.
+    fn facts(self) -> (&'static str, i32, i32, Option<i32>) {
         match self {
-            Self::Scout => ("scout", 125, 6, Some(32), "_scout"),
-            Self::Soldier => ("soldier", 200, 4, Some(20), "_particlecannon"),
-            Self::Pyro => ("pyro", 175, 200, None, "_pyro"),
-            Self::Demoman => ("demo", 175, 4, Some(16), "_demoman"),
-            Self::Heavy => ("heavy", 300, 200, None, "_heavy"),
-            Self::Engineer => ("engi", 125, 6, Some(32), "_engineer"),
-            Self::Medic => ("medic", 150, 40, Some(150), "_organs"),
-            Self::Sniper => ("sniper", 125, 25, None, "_sniperfocus"),
-            Self::Spy => ("spy", 125, 6, Some(24), "_spy"),
+            Self::Scout => ("scout", 125, 6, Some(32)),
+            Self::Soldier => ("soldier", 200, 4, Some(20)),
+            Self::Pyro => ("pyro", 175, 200, None),
+            Self::Demoman => ("demo", 175, 4, Some(16)),
+            Self::Heavy => ("heavy", 300, 200, None),
+            Self::Engineer => ("engi", 125, 6, Some(32)),
+            Self::Medic => ("medic", 150, 40, Some(150)),
+            Self::Sniper => ("sniper", 125, 25, None),
+            Self::Spy => ("spy", 125, 6, Some(24)),
         }
     }
 }
@@ -88,7 +156,38 @@ impl Moment {
 
     /// The file for the meter of one of this class's weapons.
     pub(crate) fn meter(&self) -> String {
-        format!("resource/ui/huditemeffectmeter{}.res", self.class.facts().4)
+        let name = match self.holding {
+            Holding::Nothing | Holding::Plain | Holding::Shield => "huditemeffectmeter",
+            Holding::Scout => "huditemeffectmeter_scout",
+            Holding::SodaPopper => "huditemeffectmeter_sodapopper",
+            Holding::Cleaver => "huditemeffectmeter_cleaver",
+            Holding::ParticleCannon => "huditemeffectmeter_particlecannon",
+            Holding::RayGun => "huditemeffectmeter_raygun",
+            Holding::Demoman => "huditemeffectmeter_demoman",
+            Holding::Pyro => "huditemeffectmeter_pyro",
+            Holding::RocketPack => "hudrocketpack",
+            Holding::Heavy => "huditemeffectmeter_heavy",
+            Holding::Engineer => "huditemeffectmeter_engineer",
+            Holding::Pomson => "huditemeffectmeter_pomson",
+            Holding::Organs => "huditemeffectmeter_organs",
+            Holding::Sniper => "huditemeffectmeter_sniper",
+            Holding::SniperFocus => "huditemeffectmeter_sniperfocus",
+            Holding::Spy => "huditemeffectmeter_spy",
+            Holding::SpyKnife => "huditemeffectmeter_spyknife",
+            Holding::Sapper => "huditemeffectmeter_sapper",
+            Holding::Killstreak => "huditemeffectmeter_killstreak",
+        };
+        format!("resource/ui/{name}.res")
+    }
+
+    /// The file a map of this kind usually gives for its score, if it has
+    /// one of its own.
+    pub(crate) fn objective(&self) -> Option<&'static str> {
+        match self.mode {
+            Mode::RobotDestruction => Some("resource/ui/hudobjectiverobotdestruction.res"),
+            Mode::PlayerDestruction => Some("resource/ui/hudobjectiveplayerdestruction.res"),
+            _ => None,
+        }
     }
 
     /// The setting that holds a picture in this team's colours.
@@ -102,7 +201,7 @@ impl Moment {
 
     /// What the game would put in place of a blank like `%Health%`.
     pub(crate) fn blank(&self, name: &str) -> Option<String> {
-        let (_, health, loaded, spare, _) = self.class.facts();
+        let (_, health, loaded, spare) = self.class.facts();
         let charge = self.charge.unwrap_or(80);
         Some(match name {
             "health" => self.health.unwrap_or(health).to_string(),

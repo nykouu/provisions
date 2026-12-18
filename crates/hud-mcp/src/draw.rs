@@ -76,6 +76,7 @@ impl Canvas<'_> {
                 inset: 4,
                 across: 0,
                 down: 0,
+                effects: Default::default(),
             };
             self.words(&words, area, clip);
             return;

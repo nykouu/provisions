@@ -92,7 +92,12 @@ console are reported as missing.
 - **Drag** something to move it. It snaps to the screen and to other things; hold
   Alt to stop that. The arrow keys nudge, and Shift makes them jump.
 - **Click again** to pick one part of a group.
-- **Drag the yellow corner**, or use Smaller and Bigger, to resize.
+- **Drag the handles** at the corners and sides, or use Smaller and Bigger, to
+  resize. Shift keeps the shape, and Alt resizes from the middle. Groups keep
+  their shape, so what's inside stays lined up.
+- **Drag the round handle** above to turn something. Your own images turn to any
+  angle; the game's own images turn in quarter turns, as TF2 allows. Shift
+  turns in steps of 15°.
 - **Type exact numbers** for an element's place and size, and for its letters in
   pixels. Arrow keys in a box go up and down, and Shift goes ten times as far.
 - **Colour** opens a picker for letters, backgrounds and image tints, with RGB,
@@ -101,15 +106,39 @@ console are reported as missing.
 - Under **Advanced** are the raw values from the files, which you can type over.
 - **Compact** switches to TF2's minimal HUD, which has its own places. It starts
   on the layout your TF2 shows, and says so if you switch to the other one.
-- **More screens** has the scoreboard, class select, round results and others.
+- **More screens** has 32 more screens in groups: match screens such as the
+  scoreboard, sudden death and the match summary, in-game menus such as the
+  build, disguise and taunt menus and votes, joining a server, items and the
+  store, Find a Game, and other menus. The main menu has its bar along the top, with your party.
+- Things the game fills in while it's played show as samples you can't move:
+  kills in the kill feed, chat lines, control points, and items in the
+  backpack, loadout and store slots. Change the first item slot and the rest
+  follow, as they do in the game.
+- Under each screen shape, a warning says if something goes off screen, or runs
+  into something else, on that shape but not on the others.
+- The list on the left sorts what's on screen into kinds, with what's inside
+  each one a click away.
 - **Change the match** shows the HUD as another class or team, with other numbers,
-  or on another kind of map.
+  or on another kind of map: control points, Capture the Flag, Payload, Payload
+  Race, King of the Hill, a tournament, Mann vs. Machine, Arena, PASS Time,
+  Halloween, Robot Destruction or Player Destruction. It can also show what
+  you're holding, for its meter (the cloak, the Buff Banner, the Thermal
+  Thruster, a Demoman's shield and others), who you're aiming at, and a Spy's
+  disguise.
+- The screen-shape previews along the bottom show the real screen, small.
 - **Settings**, at the top left, has the AI app connection, which TF2 folder to
   use, what's behind the HUD and what the scroll wheel does.
 - **Right-click** anything for a menu: use your own image, change the text or
   font, bring it to the front, take it out, and more.
-- **Image** and **Text** add something new. With nothing chosen, it stands on
+- **Image**, **Text** and **Shape** add something new. With nothing chosen, it stands on
   its own. With part of a group chosen, it joins that group and moves with it.
+  Rectangles are drawn by TF2 itself; circles, triangles, diamonds and stars are
+  images you can tint.
+- **Effects** adds a shadow, glow or outline. A shadow or glow is a copy behind
+  that follows the original around. Your own images get their glow and outline
+  drawn in; text uses TF2's own font effects, so its outline is always black and
+  a pixel wide.
+- The main menu shows your rank badge as a 3D model, read from your TF2 files.
 - **Use your own** replaces an image, including the 3D backdrops of the team and
   class select screens. Images keep their shape, and can be dropped on the
   window. Letters can use any font on your computer, which is copied into the HUD.
@@ -163,7 +192,7 @@ nothing changes.
 - [x] **2. Viewer:** open a HUD and look around
 - [x] **3. Editing:** the first release
 - [x] **4. Assets:** your own images and fonts, a text editor, and more screens
-- [ ] **5. Coverage:** the remaining screens
+- [x] **5. Coverage:** the remaining screens, game modes and situations
 
 ## Licence
 

@@ -285,3 +285,82 @@ fn a_file_can_place_its_own_panel_and_nested_ones() {
     assert!(s.find(&["Status", "Health", "Number", "Extra"]).is_none());
     assert!(s.find(&["Status", "Health", "Group", "Data"]).is_none());
 }
+
+#[test]
+fn rank_panels_get_the_badge() {
+    let menu = r#""x" {
+        "Big" { "ControlName" "CPvPRankPanel" "fieldName" "Big" "wide" "200" "tall" "200" "visible" "0" "matchgroup" "MatchGroup_Casual_12v12" "show_progress" "0" }
+        "Small" { "ControlName" "CPvPRankPanel" "fieldName" "Small" "wide" "200" "tall" "50" "visible" "0" "show_model" "0" }
+    }"#;
+    let rank = r#""x" {
+        "ModelContainer" { "fieldName" "ModelContainer" "wide" "f0" "tall" "f0"
+            "RankModel" { "ControlName" "CBaseModelPanel" "fieldName" "RankModel" "wide" "50" "tall" "50" "model" { "modelname" "" } }
+        }
+        "BGPanel" { "fieldName" "BGPanel" "wide" "100" "tall" "20" }
+    }"#;
+    let files = files(&[
+        ("resource/ui/mainmenuoverride.res", menu),
+        ("resource/ui/pvprankpanel.res", rank),
+    ]);
+    let screen = Screen {
+        width: 640,
+        height: 480,
+    };
+    let scene = hud_layout::game::main_menu(&files, screen, &Options::default()).unwrap();
+    let find = |path: &[&str]| scene.panel(scene.find(path).unwrap());
+    // The game shows these whatever the file says.
+    assert!(find(&["MainMenuOverride", "Big"]).visible);
+    assert!(!find(&["MainMenuOverride", "Big", "BGPanel"]).visible);
+    assert!(!find(&["MainMenuOverride", "Small", "ModelContainer"]).visible);
+    let model = find(&["MainMenuOverride", "Big", "ModelContainer", "RankModel"]);
+    let name = model.model.iter().find(|(k, _)| k == "modelname").unwrap();
+    assert_eq!(name.1, "models/vgui/12v12_badge.mdl");
+}
+
+#[test]
+fn backpack_slots_go_where_the_game_puts_them() {
+    let info =
+        r#""x" { "character_info" { "fieldName" "character_info" "wide" "f0" "tall" "480" } }"#;
+    let items = r#""x" {
+        "CharInfoLoadoutSubPanel" { "ControlName" "EditablePanel" "fieldName" "CharInfoLoadoutSubPanel" "visible" "0" "wide" "f0" "tall" "480"
+            "backpack_panel" { "ControlName" "EditablePanel" "fieldName" "backpack_panel" "visible" "0" "wide" "f0" "tall" "400" }
+        }
+    }"#;
+    let backpack = r#""x" {
+        "backpack_panel" { "ControlName" "Frame" "fieldName" "backpack_panel" "wide" "f0" "tall" "400"
+            "item_ypos" "60" "item_backpack_offcenter_x" "-288" "item_backpack_xdelta" "4" "item_backpack_ydelta" "3"
+            "modelpanels_kv" { "ControlName" "CItemModelPanel" "wide" "54" "tall" "42" "visible" "0" }
+        }
+    }"#;
+    let files = files(&[
+        ("resource/ui/charinfopanel.res", info),
+        ("resource/ui/charinfoloadoutsubpanel.res", items),
+        ("resource/ui/econ/backpackpanel.res", backpack),
+    ]);
+    // 480 tall, so the game's units are pixels.
+    let screen = Screen {
+        width: 640,
+        height: 480,
+    };
+    let scene = hud_layout::game::BACKPACK
+        .build(&files, screen, &Options::default())
+        .unwrap();
+    let slot = scene
+        .find(&[
+            "character_info",
+            "CharInfoLoadoutSubPanel",
+            "backpack_panel",
+            "modelpanels_kv",
+        ])
+        .unwrap();
+    // The first slot is the one the file describes, shown where the first
+    // slot goes; the other 49 are copies of it.
+    let rect = scene.panel(slot).rect;
+    assert!(scene.panel(slot).visible);
+    assert_eq!((rect.x, rect.y), (320 - 288, 60));
+    let repeats = scene.repeats();
+    assert_eq!(repeats.len(), 49);
+    // Ten across, then the next row.
+    assert_eq!((repeats[0].x, repeats[0].y), (32 + 58, 60));
+    assert_eq!((repeats[9].x, repeats[9].y), (32, 60 + 45));
+}

@@ -83,6 +83,7 @@ const CONTAINERS: &[&str] = &[
     "cwavecompletesummarypanel",
     "cwavestatuspanel",
     "editablepanel",
+    "frame",
     "messagebox",
     "panellistpanel",
     "richtext",

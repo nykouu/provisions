@@ -134,6 +134,58 @@ impl Hud {
     }
 }
 
+/// How one of the HUD's own pictures looks, from what its material says.
+pub(crate) struct Looks {
+    /// The picture before anything was done to it.
+    pub(crate) source: String,
+    /// How many times as wide as tall it was before.
+    pub(crate) ratio: f64,
+    /// Clockwise.
+    pub(crate) degrees: f64,
+    /// Colour, and how wide as a share of the width of the original.
+    pub(crate) outline: Option<([u8; 4], f64)>,
+    pub(crate) glow: Option<([u8; 4], f64)>,
+    /// How much of the width and height is the picture, without the room
+    /// that the effects take.
+    pub(crate) inner: [f64; 2],
+}
+
+pub(crate) fn looks(hud: &Hud, name: &str) -> Option<Looks> {
+    let material = Material::load(hud, &tidy("vgui", name)?)?;
+    let numbers = |key: &str| -> Vec<f64> {
+        let value = material.value(key).unwrap_or_default();
+        value
+            .split_whitespace()
+            .filter_map(|n| n.parse().ok())
+            .collect()
+    };
+    let effect = |key: &str| match numbers(key)[..] {
+        [r, g, b, a, size] if a > 0.0 && size > 0.0 => {
+            Some(([r, g, b, a].map(|c| c.clamp(0.0, 255.0) as u8), size))
+        }
+        _ => None,
+    };
+    let inner = match numbers("%inner")[..] {
+        [x, y] if x > 0.0 && y > 0.0 => [x, y],
+        _ => [1.0, 1.0],
+    };
+    Some(Looks {
+        source: material.value("%source")?,
+        ratio: material
+            .value("%shape")?
+            .parse()
+            .ok()
+            .filter(|r: &f64| *r > 0.0)?,
+        degrees: material
+            .value("%rotation")
+            .and_then(|d| d.parse().ok())
+            .unwrap_or(0.0),
+        outline: effect("%outline"),
+        glow: effect("%glow"),
+        inner,
+    })
+}
+
 /// What the names of 3D models start with.
 const MODEL: &str = "model:";
 

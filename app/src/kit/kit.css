@@ -107,7 +107,7 @@
 .hk-ratio[aria-pressed=true] .scr{box-shadow:0 0 0 3px var(--select)}
 .hk-ratio .scr i{position:absolute;background:var(--ink)}
 .hk-ratio b{font-weight:700}
-.hk-ratio small{white-space:nowrap;font-size:12px;color:var(--text-muted)}
+.hk-ratio small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;font-size:12px;color:var(--text-muted)}
 .hk-ratio small.bad{color:var(--warn)}
 
 .hk-sel{position:absolute;box-shadow:0 0 0 2px var(--select),0 0 0 3px var(--ink)}

@@ -9,13 +9,38 @@ export type Owner = 'hud' | 'game';
 export type Kind =
   | 'main-hud'
   | 'main-menu'
+  | 'find-game'
   | 'scoreboard'
   | 'class-select'
   | 'team-select'
   | 'spectating'
   | 'tournament'
   | 'freeze-cam'
-  | 'round-end';
+  | 'round-end'
+  | 'items'
+  | 'loadout'
+  | 'backpack'
+  | 'crafting'
+  | 'store'
+  | 'waiting'
+  | 'team-goal'
+  | 'stalemate'
+  | 'team-switch'
+  | 'vote'
+  | 'build-menu'
+  | 'destroy-menu'
+  | 'disguise-menu'
+  | 'taunt-menu'
+  | 'match-summary'
+  | 'map-info'
+  | 'server-message'
+  | 'loading'
+  | 'advanced-options'
+  | 'achievements'
+  | 'contracts'
+  | 'trading'
+  | 'new-item'
+  | 'item-picker';
 
 /** What's going on in the game that the preview shows. */
 export interface Moment {
@@ -24,6 +49,12 @@ export interface Moment {
   health: number | null;
   ammo: number | null;
   mode: string;
+  /** What they're holding that has a meter. */
+  holding?: string;
+  /** Whether they're aiming at someone. */
+  aiming?: boolean;
+  /** Whether they're a Spy in disguise. */
+  disguised?: boolean;
 }
 
 export interface Source {
@@ -49,7 +80,12 @@ export interface Words {
   across: 0 | 1 | 2;
   /** 0 for top, 1 for the middle, 2 for the bottom. */
   down: 0 | 1 | 2;
+  /** What the font does to the letters. */
+  effects: { outline: boolean; shadow: boolean; blur: number; additive: boolean };
 }
+
+/** A colour and a size in pixels. */
+export type Extra = [Colour, number] | null;
 
 export interface Shown {
   name: string;
@@ -58,6 +94,12 @@ export interface Shown {
   tiled: boolean;
   /** Corners that don't stretch: size in the picture, then on screen. */
   corners: [number, number, number, number] | null;
+  /** Clockwise quarter turns that the game gives it. */
+  turns: number;
+  /** How far one of the HUD's own images was turned, clockwise. */
+  degrees: number;
+  /** The part of a sheet of pictures to show: left, top, width and height. */
+  crop: Area | null;
 }
 
 export interface Element {
@@ -88,6 +130,12 @@ export interface Element {
   shared: string[];
   source: Source | null;
   settings: Setting[];
+  /** Quick effects on it. */
+  extras: { shadow: Extra; glow: Extra; outline: Extra };
+  /** What it's a shadow or glow of, if it's one of those copies. */
+  effect_of: string | null;
+  /** A stand-in for what the game draws while it's played, such as a kill in the kill feed. */
+  sample: boolean;
 }
 
 export interface View {
@@ -132,6 +180,14 @@ export interface Opened {
   plays_compact: boolean;
 }
 
+export type ShapeKind = 'rectangle' | 'rounded' | 'ellipse' | 'triangle' | 'star' | 'diamond';
+
+/** A quick effect. Without a colour, it's taken away. */
+export type Effect =
+  | { kind: 'shadow'; colour: Colour | null; distance: number }
+  | { kind: 'glow'; colour: Colour | null; size: number }
+  | { kind: 'outline'; colour: Colour | null; size: number };
+
 export type Change =
   | { do: 'place'; id: string; from: Area; to: Area; letters: boolean }
   | { do: 'anchor'; id: string; across: number; down: number }
@@ -140,8 +196,10 @@ export type Change =
   | { do: 'set'; id: string; key: string; value: string }
   | { do: 'reset'; id: string }
   | { do: 'picture'; id: string; name: string }
-  | { do: 'add'; id: string; area: Area; words: string }
+  | { do: 'add'; id: string; area: Area; words: string; shape?: ShapeKind }
   | { do: 'stack'; id: string; front: boolean }
+  | { do: 'rotate'; id: string; degrees: number }
+  | { do: 'effect'; id: string; effect: Effect }
   | { do: 'remove'; id: string }
   | { do: 'font'; id: string; family: string; everywhere: boolean }
   | { do: 'file'; path: string; text: string };
@@ -212,8 +270,17 @@ export const putInGame = () => invoke<boolean>('put_in_game', { when: now() });
 export const startGame = () => invoke<void>('start_game');
 export const showBackups = () => invoke<void>('show_backups');
 export const PICTURES = ['png', 'apng', 'jpg', 'jpeg', 'webp', 'gif'];
-export const pickPicture = () =>
-  chooseFolder({ title: 'Choose an image', filters: [{ name: 'Images', extensions: PICTURES }] });
+let picking = false;
+/** Asks for an image. A second ask while the first is open gets nothing. */
+export async function pickPicture(): Promise<string | null> {
+  if (picking) return null;
+  picking = true;
+  try {
+    return await chooseFolder({ title: 'Choose an image', filters: [{ name: 'Images', extensions: PICTURES }] });
+  } finally {
+    picking = false;
+  }
+}
 export const pickFolder = (title: string) => chooseFolder({ directory: true, title });
 
 /** Errors from Rust are plain sentences already. */

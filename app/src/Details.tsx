@@ -2,9 +2,11 @@
 import { useState } from 'react';
 import type { Change, Colour, Element, Setting, Source } from './api';
 import { ColourRow } from './ColourRow';
+import { Effects } from './Effects';
 import { Advanced, AnchorPad, Button, Notice, Segmented } from './kit/kit';
 import { NumberBox } from './NumberBox';
 import { grow, sides, type Scene } from './scene';
+import { turning } from './Stage';
 
 interface Props {
   scene: Scene;
@@ -19,6 +21,7 @@ interface Props {
   /** Adds to a group, or on its own if there's none. */
   onAddPicture: (e: Element | null) => void;
   onAddWords: (e: Element | null) => void;
+  onAddShape: (e: Element | null) => void;
   onFont: (e: Element) => void;
   /** Whether it's someone's own HUD, not the default one. */
   custom: boolean;
@@ -45,6 +48,9 @@ export function Details(props: Props) {
               Text
             </Button>
           </div>
+          <Button kind="plate" wide onClick={() => props.onAddShape(null)}>
+            Shape
+          </Button>
           <p className="muted">Images can move: GIF, APNG and WebP work too.</p>
         </section>
       </div>
@@ -213,6 +219,17 @@ export function Details(props: Props) {
           <ColourRow key={`background ${id}`} label="Colour" value={choice.fill} nearby={nearby} onChange={paint('background')} />
         </section>
       )}
+      {!choice.locked && !choice.by_game && everything.length === 0 && (
+        <section>
+          <h2 className="hk-label">Effects</h2>
+          <Effects
+            e={choice}
+            ownImage={turning(choice) === 'free'}
+            nearby={nearby}
+            onChange={(effect) => onChange({ do: 'effect', id, effect }, `effect ${effect.kind} ${id}`)}
+          />
+        </section>
+      )}
       {!(group === choice && (choice.by_game || everything.length === 0)) && (
         <section>
           <h2 className="hk-label">Add to {group === choice && choice.parent === null ? choice.name : group.name}</h2>
@@ -224,6 +241,9 @@ export function Details(props: Props) {
               Text
             </Button>
           </div>
+          <Button kind="plate" wide onClick={() => props.onAddShape(choice)}>
+            Shape
+          </Button>
         </section>
       )}
 

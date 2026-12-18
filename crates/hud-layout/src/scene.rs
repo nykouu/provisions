@@ -200,6 +200,20 @@ pub struct Scene {
     scale: Scale,
     panels: Vec<Panel>,
     layouts: Vec<Layout>,
+    repeats: Vec<Repeat>,
+}
+
+/// Another place where the game draws a copy of a panel, such as a second
+/// slot in the backpack. The copies follow the panel, so they can't be
+/// changed by themselves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Repeat {
+    /// The panel that's copied.
+    pub of: PanelId,
+    /// Where the copy goes, from the corner of the panel's parent.
+    pub x: i32,
+    /// Where the copy goes, from the corner of the panel's parent.
+    pub y: i32,
 }
 
 impl Scene {
@@ -218,6 +232,7 @@ impl Scene {
             scale: Scale::new(screen.height),
             panels: vec![root],
             layouts: Vec::new(),
+            repeats: Vec::new(),
         }
     }
 
@@ -241,6 +256,19 @@ impl Scene {
         (panel.rect.x, panel.rect.y) = (x, y);
         panel.pin = None;
         panel.fixed = true;
+    }
+
+    pub(crate) fn panel_mut(&mut self, id: PanelId) -> &mut Panel {
+        &mut self.panels[id.0]
+    }
+
+    /// Where the game draws more copies of panels.
+    pub fn repeats(&self) -> &[Repeat] {
+        &self.repeats
+    }
+
+    pub(crate) fn repeat(&mut self, of: PanelId, x: i32, y: i32) {
+        self.repeats.push(Repeat { of, x, y });
     }
 
     /// Shows a panel whatever its layout says.

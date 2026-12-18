@@ -28,6 +28,20 @@ struct Glyphs {
     tall: i32,
     weight: i32,
     heights: Option<(i32, i32)>,
+    effects: Effects,
+}
+
+/// What the game does to the letters of a font.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Effects {
+    /// A black line a pixel wide around each letter.
+    pub outline: bool,
+    /// A black copy a pixel down and to the right.
+    pub shadow: bool,
+    /// How many pixels the letters are blurred by.
+    pub blur: i32,
+    /// Whether they add light to what's behind, instead of covering it.
+    pub additive: bool,
 }
 
 /// What goes around and behind a panel.
@@ -48,6 +62,7 @@ pub(crate) struct Sized<'a> {
     /// Height of a line in pixels.
     pub(crate) pixels: i32,
     pub(crate) weight: i32,
+    pub(crate) effects: Effects,
 }
 
 impl Scheme {
@@ -148,6 +163,7 @@ impl Scheme {
             family: &glyphs.family,
             pixels,
             weight: glyphs.weight,
+            effects: glyphs.effects,
         })
     }
 }
@@ -164,6 +180,16 @@ impl Glyphs {
             tall: units::whole(entry.value("tall")?),
             weight: entry.value("weight").map_or(400, units::whole),
             heights,
+            effects: Effects {
+                outline: entry.value("outline").is_some_and(|v| units::whole(v) != 0),
+                shadow: entry
+                    .value("dropshadow")
+                    .is_some_and(|v| units::whole(v) != 0),
+                blur: entry.value("blur").map_or(0, units::whole).max(0),
+                additive: entry
+                    .value("additive")
+                    .is_some_and(|v| units::whole(v) != 0),
+            },
         })
     }
 }
@@ -227,6 +253,7 @@ pub(crate) fn fonts_in_sizes(
                 units: Some(units),
                 pixels: None,
                 family: None,
+                effects: None,
             }
         })
         .collect();
@@ -260,6 +287,7 @@ pub(crate) fn font_in_pixels(
         units: Some(units),
         pixels: Some((pixels, screen_height)),
         family: None,
+        effects: None,
     };
     Ok(add_like(hud, &[like])?.remove(0))
 }
@@ -282,6 +310,37 @@ fn size_length(text: &str) -> usize {
         Some(rest) if digits(rest) > 0 => units + 2 + digits(rest),
         _ => units,
     }
+}
+
+/// What the names of fonts with effects of their own end with.
+const EFFECTS: &str = "_fx";
+
+/// The name of a font like this one but with some effects, adding it if it
+/// isn't there yet. `blur` is in pixels.
+pub(crate) fn font_with(hud: &mut Hud, name: &str, effects: Effects) -> Result<String, EditError> {
+    let stem = name.split_once(EFFECTS).map_or(name, |(stem, _)| stem);
+    let height = 1080;
+    let plain = hud.scheme().font(stem, height).map(|f| f.effects);
+    if plain == Some(effects) {
+        return Ok(stem.to_owned());
+    }
+    let flag = |on: bool| i32::from(on).to_string();
+    let wanted = format!(
+        "{stem}{EFFECTS}o{}s{}b{}a{}",
+        flag(effects.outline),
+        flag(effects.shadow),
+        effects.blur,
+        flag(effects.additive)
+    );
+    let like = Like {
+        name: stem,
+        wanted,
+        units: None,
+        pixels: None,
+        family: None,
+        effects: Some(effects),
+    };
+    Ok(add_like(hud, &[like])?.remove(0))
 }
 
 /// The name of a font like this one but in another typeface, adding it if it
@@ -377,6 +436,8 @@ struct Like<'a> {
     /// How many pixels tall on a screen of some height, to be exact there.
     pixels: Option<(i32, i32)>,
     family: Option<&'a str>,
+    /// Effects to have instead of the ones the font has.
+    effects: Option<Effects>,
 }
 
 fn add_one(hud: &mut Hud, name: &str, wanted: String, family: &str) -> Result<String, EditError> {
@@ -386,6 +447,7 @@ fn add_one(hud: &mut Hud, name: &str, wanted: String, family: &str) -> Result<St
         units: None,
         pixels: None,
         family: Some(family),
+        effects: None,
     };
     Ok(add_like(hud, &[like])?.remove(0))
 }
@@ -487,7 +549,21 @@ impl Like<'_> {
                 ("name", _, Some(family)) => family.to_owned(),
                 _ => value.clone(),
             };
+            if self.effects.is_some()
+                && ["outline", "dropshadow", "blur", "additive"].contains(&key.as_str())
+            {
+                continue;
+            }
             values.push((entry.key.clone(), value));
+        }
+        if let Some(effects) = self.effects {
+            let on = |on: bool| i32::from(on).to_string();
+            values.extend([
+                ("outline".to_owned(), on(effects.outline)),
+                ("dropshadow".to_owned(), on(effects.shadow)),
+                ("blur".to_owned(), effects.blur.to_string()),
+                ("additive".to_owned(), on(effects.additive)),
+            ]);
         }
         values
     }

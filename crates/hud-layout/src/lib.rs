@@ -13,10 +13,11 @@
 //!
 //! [`game`] knows which files make up each screen.
 
+pub mod animations;
 mod controls;
 pub mod game;
 pub mod merge;
 mod scene;
 pub mod units;
 
-pub use scene::{Block, Corner, Panel, PanelId, Pinned, Rect, Scene, Screen, Setting};
+pub use scene::{Block, Corner, Panel, PanelId, Pinned, Rect, Repeat, Scene, Screen, Setting};

@@ -19,7 +19,7 @@ use crate::assets::{AssetError, FontFile, Shape};
 use crate::hud::{can_edit, Encoding};
 use crate::scheme;
 use crate::view::{self, Kind, Request};
-use crate::{Clip, Hud};
+use crate::{Clip, Hud, Owner};
 
 /// A change to make.
 #[derive(Clone, Debug, Deserialize)]
@@ -80,7 +80,7 @@ pub enum Change {
         #[serde(skip)]
         picture: Option<Clip>,
     },
-    /// Adds something.
+    /// Adds something: an image, some text, or with `shape`, a shape.
     Add {
         /// An element of the group that it should move with. Empty for
         /// something that stands on its own.
@@ -97,6 +97,9 @@ pub enum Change {
         /// The picture itself.
         #[serde(skip)]
         picture: Option<Clip>,
+        /// A shape instead of an image or text.
+        #[serde(default)]
+        shape: Option<ShapeKind>,
     },
     /// Puts something in front of what's beside it, or behind.
     Stack {
@@ -104,6 +107,21 @@ pub enum Change {
         id: String,
         /// Whether it goes to the front.
         front: bool,
+    },
+    /// Adds an effect, changes it or takes it away.
+    Effect {
+        /// Which element.
+        id: String,
+        /// Which effect, and how it should be.
+        effect: Effect,
+    },
+    /// Turns a picture clockwise to some angle. The game can only turn its own
+    /// pictures by quarter turns, so those are rounded to one.
+    Rotate {
+        /// Which element.
+        id: String,
+        /// How far from upright.
+        degrees: f64,
     },
     /// Takes out something that the HUD added.
     Remove {
@@ -136,6 +154,100 @@ pub enum Change {
     },
 }
 
+/// A shape to add.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShapeKind {
+    /// Drawn by the game, so it stays sharp at any size.
+    Rectangle,
+    /// Also drawn by the game, with corners that it rounds by itself.
+    Rounded,
+    /// The rest are images, which a tint can colour. This one is round.
+    Ellipse,
+    /// Pointing up.
+    Triangle,
+    /// With five points.
+    Star,
+    /// A square on its corner.
+    Diamond,
+}
+
+impl ShapeKind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Rectangle => "rectangle",
+            Self::Rounded => "rounded",
+            Self::Ellipse => "ellipse",
+            Self::Triangle => "triangle",
+            Self::Star => "star",
+            Self::Diamond => "diamond",
+        }
+    }
+}
+
+/// A quick effect. Without a colour, it's taken away.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum Effect {
+    /// A copy behind, some pixels down and to the right.
+    Shadow {
+        /// Its colour.
+        colour: Option<[u8; 4]>,
+        /// How far, in pixels.
+        distance: f64,
+    },
+    /// Light around it, some pixels wide.
+    Glow {
+        /// Its colour.
+        colour: Option<[u8; 4]>,
+        /// How wide, in pixels.
+        size: f64,
+    },
+    /// A line around it. TF2 draws them around letters itself, always black
+    /// and a pixel wide.
+    Outline {
+        /// Its colour.
+        colour: Option<[u8; 4]>,
+        /// How wide, in pixels.
+        size: f64,
+    },
+}
+
+/// Copies of a panel that make an effect. They're pinned to it, so they go
+/// where it goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Copy {
+    Shadow,
+    Glow,
+}
+
+impl Copy {
+    pub(crate) const ALL: [Self; 2] = [Self::Shadow, Self::Glow];
+
+    pub(crate) fn suffix(self) -> &'static str {
+        match self {
+            Self::Shadow => "_Shadow",
+            Self::Glow => "_Glow",
+        }
+    }
+}
+
+/// What to change about how one of the HUD's own images looks. `None` leaves
+/// it as it is.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Restyle {
+    pub(crate) degrees: Option<f64>,
+    pub(crate) outline: Option<Option<([u8; 4], f64)>>,
+    pub(crate) glow: Option<Option<([u8; 4], f64)>>,
+}
+
+/// Something new to put on screen.
+enum New {
+    Image(String),
+    Text(String),
+    Box { rounded: bool },
+}
+
 /// Something that has a colour.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -150,7 +262,7 @@ pub enum Painted {
 }
 
 /// What a change can give an element, which is also what goes back on a reset.
-const KEPT: [&str; 23] = [
+const KEPT: [&str; 24] = [
     "xpos",
     "ypos",
     "zpos",
@@ -174,6 +286,7 @@ const KEPT: [&str; 23] = [
     "drawcolor",
     "iconColor",
     "image_drawcolor",
+    "rotation",
 ];
 
 /// Where the edits stand.
@@ -230,6 +343,7 @@ impl fmt::Display for ChangeError {
 impl std::error::Error for ChangeError {}
 
 /// One value that should be different.
+#[derive(Clone)]
 struct Set {
     panel: PanelId,
     key: &'static str,
@@ -405,19 +519,114 @@ impl Hud {
                 words,
                 name,
                 picture,
+                shape,
             } => {
                 let host = if id.is_empty() {
                     edit.open_space(request.kind).ok_or(ChangeError::NoRoom)?
                 } else {
                     find(id)?
                 };
-                let value = if words.is_empty() {
-                    let shape = edit.shape([area[2], area[3]]);
-                    add_picture(self, picture.as_ref(), name, shape)?
-                } else {
-                    words.clone()
+                let new = match shape {
+                    Some(ShapeKind::Rectangle) => New::Box { rounded: false },
+                    Some(ShapeKind::Rounded) => New::Box { rounded: true },
+                    Some(kind) => {
+                        let fit = edit.shape([area[2], area[3]]);
+                        let clip = Clip::from(crate::assets::draw_shape(*kind));
+                        let name = format!("shape_{}", kind.name());
+                        New::Image(add_picture(self, Some(&clip), &name, fit)?)
+                    }
+                    None if words.is_empty() => {
+                        let fit = edit.shape([area[2], area[3]]);
+                        New::Image(add_picture(self, picture.as_ref(), name, fit)?)
+                    }
+                    None => New::Text(words.clone()),
                 };
-                edit.add(self, host, *area, &value, words.is_empty())
+                edit.add(self, host, *area, &new)
+            }
+            Change::Effect { id, effect } => {
+                let panel = find(id)?;
+                let p = scene.panel(panel);
+                if p.blocks.is_empty() || p.fixed {
+                    return Err(ChangeError::Locked);
+                }
+                let is_text = edit.font(self, panel).is_some();
+                match *effect {
+                    Effect::Shadow { colour, distance } => {
+                        let wanted = colour.map(|c| (c, distance));
+                        edit.set_copy(self, panel, Copy::Shadow, wanted)
+                    }
+                    Effect::Glow { colour, size } if is_text => {
+                        edit.set_copy(self, panel, Copy::Glow, colour.map(|c| (c, size)))
+                    }
+                    Effect::Outline { colour, .. } if is_text => {
+                        let font = p.setting("font").ok_or(ChangeError::Locked)?.to_owned();
+                        let height = scene.panel(Scene::ROOT).rect.height;
+                        let mut effects = self
+                            .scheme()
+                            .font(&font, height)
+                            .map(|f| f.effects)
+                            .unwrap_or_default();
+                        effects.outline = colour.is_some();
+                        let value = scheme::font_with(self, &font, effects)
+                            .map_err(|e| ChangeError::File(scheme::FILE.to_owned(), e))?;
+                        edit.write(
+                            self,
+                            &[Set {
+                                panel,
+                                key: "font",
+                                value,
+                            }],
+                        )
+                    }
+                    Effect::Glow { colour, size } => {
+                        let look = Restyle {
+                            glow: Some(colour.map(|c| (c, size))),
+                            ..Restyle::default()
+                        };
+                        edit.restyle(self, panel, look)
+                    }
+                    Effect::Outline { colour, size } => {
+                        let look = Restyle {
+                            outline: Some(colour.map(|c| (c, size))),
+                            ..Restyle::default()
+                        };
+                        edit.restyle(self, panel, look)
+                    }
+                }
+            }
+            Change::Rotate { id, degrees } => {
+                let panel = find(id)?;
+                let p = scene.panel(panel);
+                if !view::can_turn(p) || p.blocks.is_empty() || p.fixed {
+                    return Err(ChangeError::Locked);
+                }
+                let rect = scene.screen_rect(panel);
+                let [x, y, w, h] = [rect.x, rect.y, rect.width, rect.height].map(f64::from);
+                let from = [x, y, w, h];
+                let mut sets;
+                if edit.own_image(self, panel).is_some() {
+                    let look = Restyle {
+                        degrees: Some(*degrees),
+                        ..Restyle::default()
+                    };
+                    return edit.restyle(self, panel, look);
+                } else {
+                    let quarters = ((degrees / 90.0).round() as i64).rem_euclid(4) as u8;
+                    let before = view::quarter_turns(p.setting("rotation"));
+                    sets = if (quarters + before) % 2 == 1 {
+                        // On its side, so the place turns too.
+                        let to = [x + (w - h) / 2.0, y + (h - w) / 2.0, h, w];
+                        edit.place(panel, &Map::new(from, to))
+                    } else {
+                        Vec::new()
+                    };
+                    sets.push(Set {
+                        panel,
+                        key: "rotation",
+                        value: [0, 1, 3, 2][usize::from(quarters)].to_string(),
+                    });
+                }
+                edit.write(self, &sets)
             }
             Change::Stack { id, front } => {
                 let panel = find(id)?;
@@ -445,7 +654,14 @@ impl Hud {
                         .write_one(self, model, "visible", "1")?;
                     }
                 }
-                edit.remove(self, panel)
+                // Its shadow and glow go with it.
+                let mut all = vec![panel];
+                all.extend(
+                    view::copies(&scene, panel)
+                        .into_iter()
+                        .map(|(copy, _)| copy),
+                );
+                edit.remove_all(self, &all)
             }
             Change::Font {
                 id,
@@ -638,11 +854,44 @@ impl Edit<'_> {
             }
 
             let goal = map.apply(old);
-            let space = scene.space(id);
+            // Places can be measured from the parent, which may have grown.
+            let mut space = scene.space(id);
+            let old_parent = panel.parent.map(|p| scene.panel(p).rect);
+            if let Some(old_parent) = old_parent {
+                let measured = (space.width, space.height) == (old_parent.width, old_parent.height);
+                if measured && id != host {
+                    space = Space {
+                        width: parent.width,
+                        height: parent.height,
+                    };
+                }
+            }
+            // What the values that are there now come to with that room.
+            let (kept_width, kept_height) = units::size(
+                panel.setting("wide"),
+                panel.setting("tall"),
+                (old.width, old.height),
+                space,
+                scale,
+            );
             let mut new = along;
-            for (key, other, now, wanted, room) in [
-                ("wide", "tall", old.width, goal.width, space.width),
-                ("tall", "wide", old.height, goal.height, space.height),
+            for (key, other, now, wanted, room, kept) in [
+                (
+                    "wide",
+                    "tall",
+                    old.width,
+                    goal.width,
+                    space.width,
+                    kept_width,
+                ),
+                (
+                    "tall",
+                    "wide",
+                    old.height,
+                    goal.height,
+                    space.height,
+                    kept_height,
+                ),
             ] {
                 let text = panel.setting(key).unwrap_or_default();
                 // One side can be a multiple of the other, which still works
@@ -650,8 +899,12 @@ impl Edit<'_> {
                 let follows = text.starts_with(['o', 'O'])
                     && panel.setting(other).is_some()
                     && (map.across - map.down).abs() < 0.01;
+                // A share of the parent grows with it by itself, and is better
+                // left as it is.
                 let size = if follows || now == wanted {
                     wanted
+                } else if !text.is_empty() && (kept - wanted).abs() <= 1 {
+                    kept
                 } else {
                     let value = units::size_to(text, wanted, room, scale);
                     let fits = match value.strip_prefix('f') {
@@ -712,7 +965,11 @@ impl Edit<'_> {
                 let target = gap.unwrap_or(wanted - parent_at);
                 let text = panel.setting(key).unwrap_or_default();
                 let value = units::move_to(text, target, size, room, scale);
-                let at = parent_at + units::position(&value, size, room, scale);
+                // A pinned one lands next to its neighbour, where it was meant to.
+                let at = match gap {
+                    Some(_) => wanted,
+                    None => parent_at + units::position(&value, size, room, scale),
+                };
                 if value != text {
                     sets.push(Set {
                         panel: id,
@@ -795,7 +1052,7 @@ impl Edit<'_> {
     fn open_space(&self, kind: Kind) -> Option<PanelId> {
         match kind {
             Kind::MainHud => self.scene.find(view::OPEN_SPACE),
-            Kind::MainMenu => self.scene.find(&["MainMenuOverride"]),
+            Kind::MainMenu | Kind::FindGame => self.scene.find(&["MainMenuOverride"]),
             _ => {
                 let top = |(_, p): &(PanelId, &hud_layout::Panel)| p.parent == Some(Scene::ROOT);
                 self.scene.panels().find(top).map(|(id, _)| id)
@@ -837,7 +1094,208 @@ impl Edit<'_> {
         let same = |key: &str| panel.setting(key).unwrap_or("0").to_owned();
         let place = ["xpos", "ypos", "zpos", "wide", "tall"].map(same);
         let host = panel.parent.ok_or(ChangeError::Locked)?;
-        self.add_at(hud, host, &place, picture, true)
+        self.add_at(hud, host, &place, &New::Image(picture.to_owned()))
+    }
+
+    /// The name of one of the HUD's own images that a panel shows, if it does.
+    fn own_image(&self, hud: &Hud, id: PanelId) -> Option<String> {
+        let panel = self.scene.panel(id);
+        let image = panel.setting("image")?;
+        let mine = view::can_turn(panel)
+            && image.starts_with("replay/thumbnails/")
+            && hud.owner(&format!("materials/vgui/{image}.vtf")) == Some(Owner::Hud);
+        mine.then(|| image.to_owned())
+    }
+
+    /// Changes how one of the HUD's own images looks, keeping its middle where
+    /// it is.
+    fn restyle(&self, hud: &mut Hud, id: PanelId, look: Restyle) -> Result<(), ChangeError> {
+        let image = self.own_image(hud, id).ok_or(ChangeError::Locked)?;
+        let rect = self.scene.screen_rect(id);
+        let [x, y, w, h] = [rect.x, rect.y, rect.width, rect.height].map(f64::from);
+        let (name, [nw, nh]) = hud
+            .restyle_picture(&image, [w, h], look)
+            .map_err(ChangeError::Asset)?;
+        let to = [x + (w - nw) / 2.0, y + (h - nh) / 2.0, nw, nh];
+        let mut sets = self.place(id, &Map::new([x, y, w, h], to));
+        sets.push(Set {
+            panel: id,
+            key: "image",
+            value: name,
+        });
+        self.write(hud, &sets)
+    }
+
+    /// Adds, changes or takes away a copy behind a panel, which makes its
+    /// shadow or glow. `wanted` is its colour, then how far away for a shadow
+    /// or how wide for a glow, in pixels.
+    fn set_copy(
+        &self,
+        hud: &mut Hud,
+        id: PanelId,
+        kind: Copy,
+        wanted: Option<([u8; 4], f64)>,
+    ) -> Result<(), ChangeError> {
+        let scene = self.scene;
+        let panel = scene.panel(id);
+        let existing = view::copies(scene, id)
+            .into_iter()
+            .find(|&(_, k)| k == kind)
+            .map(|(copy, _)| copy);
+        let Some((colour, amount)) = wanted.filter(|(c, _)| c[3] > 0) else {
+            return match existing {
+                Some(copy) => self.remove(hud, copy),
+                None => Ok(()),
+            };
+        };
+        let [r, g, b, a] = colour;
+        let colour = format!("{r} {g} {b} {a}");
+        let scale = scene.scale();
+        let offset = match kind {
+            // From a top-left corner, the game counts towards the top left.
+            Copy::Shadow => (-scale.to_units(amount.round() as i32).max(1)).to_string(),
+            Copy::Glow => "0".to_owned(),
+        };
+        let font = match (kind, panel.setting("font")) {
+            (Copy::Glow, Some(font)) => {
+                let height = scene.panel(Scene::ROOT).rect.height;
+                let mut effects = hud
+                    .scheme()
+                    .font(font, height)
+                    .map(|f| f.effects)
+                    .unwrap_or_default();
+                effects.blur = amount.round().clamp(1.0, 64.0) as i32;
+                effects.additive = true;
+                let blurred = scheme::font_with(hud, font, effects)
+                    .map_err(|e| ChangeError::File(scheme::FILE.to_owned(), e))?;
+                Some(blurred)
+            }
+            _ => None,
+        };
+        // The keys for its colour: every one that it has, or the one that the
+        // game would read.
+        let is_text = panel.setting("font").is_some();
+        let is_image = panel.setting("image").is_some();
+        let keys: Vec<&'static str> = {
+            let wanted: &[&'static str] = if is_text {
+                &["fgcolor", "fgcolor_override", "defaultFgColor_override"]
+            } else if is_image {
+                &["drawcolor"]
+            } else {
+                &["bgcolor_override", "fillcolor"]
+            };
+            let mut keys: Vec<_> = wanted
+                .iter()
+                .copied()
+                .filter(|k| panel.setting(k).is_some())
+                .collect();
+            if keys.is_empty() {
+                let part = if is_text {
+                    Painted::Letters
+                } else if is_image {
+                    Painted::Picture
+                } else {
+                    Painted::Background
+                };
+                keys.extend(view::colour_key(scene, id, part).map(|(_, key)| key));
+            }
+            keys
+        };
+
+        if let Some(copy) = existing {
+            let mut sets: Vec<Set> = keys
+                .iter()
+                .map(|&key| Set {
+                    panel: copy,
+                    key,
+                    value: colour.clone(),
+                })
+                .collect();
+            if kind == Copy::Shadow {
+                for key in ["xpos", "ypos"] {
+                    let value = offset.clone();
+                    sets.push(Set {
+                        panel: copy,
+                        key,
+                        value,
+                    });
+                }
+            }
+            if let Some(value) = font {
+                sets.push(Set {
+                    panel: copy,
+                    key: "font",
+                    value,
+                });
+            }
+            return self.write_plain(hud, &sets);
+        }
+
+        // A copy of everything about it, apart from where it is.
+        const LEFT_OUT: [&str; 7] = [
+            "fieldname",
+            "xpos",
+            "ypos",
+            "zpos",
+            "pin_to_sibling",
+            "pin_corner_to_sibling",
+            "pin_to_sibling_corner",
+        ];
+        let mut values: Vec<(String, String)> = Vec::new();
+        for setting in &panel.settings {
+            let key = setting.key.to_ascii_lowercase();
+            let stem = key.strip_suffix("_minmode").unwrap_or(&key);
+            if LEFT_OUT.contains(&stem) || values.iter().any(|(k, _)| k.eq_ignore_ascii_case(&key))
+            {
+                continue;
+            }
+            let Some(value) = panel.setting(&setting.key) else {
+                continue;
+            };
+            let value = if keys.iter().any(|k| k.eq_ignore_ascii_case(&key)) {
+                colour.clone()
+            } else if key == "font" {
+                font.clone().unwrap_or_else(|| value.to_owned())
+            } else {
+                value.to_owned()
+            };
+            values.push((setting.key.clone(), value));
+        }
+        for key in &keys {
+            if !values.iter().any(|(k, _)| k.eq_ignore_ascii_case(key)) {
+                values.push(((*key).to_owned(), colour.clone()));
+            }
+        }
+        let name = format!("{}{}", panel.name, kind.suffix());
+        values.extend([
+            ("fieldName".to_owned(), name.clone()),
+            ("xpos".to_owned(), offset.clone()),
+            ("ypos".to_owned(), offset),
+            ("zpos".to_owned(), (panel.z - 1).to_string()),
+            ("pin_to_sibling".to_owned(), panel.name.clone()),
+            ("pin_corner_to_sibling".to_owned(), "PIN_TOPLEFT".to_owned()),
+            ("pin_to_sibling_corner".to_owned(), "PIN_TOPLEFT".to_owned()),
+        ]);
+
+        // Beside it, in the file that describes it.
+        let block = panel.blocks.iter().rev().find(|b| b.origin.file == 0);
+        let layout = block
+            .or(panel.blocks.last())
+            .ok_or(ChangeError::Locked)?
+            .layout;
+        let path = scene.layouts()[layout].files[0].clone();
+        let refuse = |error| ChangeError::File(path.clone(), error);
+        let mut doc = Document::parse(hud.read(&path).ok_or(ChangeError::Gone)?);
+        let parent = match block.and_then(|b| doc.parent(b.origin.node)) {
+            Some(parent) => parent,
+            None => doc.first_root_or_add(&path).map_err(refuse)?,
+        };
+        let added = doc.add_block(parent, &name).map_err(refuse)?;
+        for (key, value) in &values {
+            doc.add_value(added, key, value).map_err(refuse)?;
+        }
+        hud.put(&path, Some(doc.to_bytes()));
+        Ok(())
     }
 
     /// The hidden model in the same place as a picture, if there is one.
@@ -856,8 +1314,7 @@ impl Edit<'_> {
         hud: &mut Hud,
         near: PanelId,
         area: [f64; 4],
-        value: &str,
-        is_picture: bool,
+        new: &New,
     ) -> Result<(), ChangeError> {
         let scene = self.scene;
         let (host, _) = self.host(near)?;
@@ -893,7 +1350,7 @@ impl Edit<'_> {
             units(width.max(4)),
             units(height.max(4)),
         ];
-        self.add_at(hud, host, &place, value, is_picture)
+        self.add_at(hud, host, &place, new)
     }
 
     /// The group that a panel is in, and the layout that lists what's in it.
@@ -923,23 +1380,23 @@ impl Edit<'_> {
         hud: &mut Hud,
         near: PanelId,
         place: &[String; 5],
-        value: &str,
-        is_picture: bool,
+        new: &New,
     ) -> Result<(), ChangeError> {
         let scene = self.scene;
         let (host, layout) = self.host(near)?;
         let path = scene.layouts()[layout].files[0].clone();
         let refuse = |error| ChangeError::File(path.clone(), error);
-        let base = if is_picture { "MyImage" } else { "MyText" };
+        let (base, control) = match new {
+            New::Image(_) => ("MyImage", "ImagePanel"),
+            New::Text(_) => ("MyText", "CExLabel"),
+            New::Box { .. } => ("MyShape", "EditablePanel"),
+        };
         let name = (1..)
             .map(|number| format!("{base}{number}"))
             .find(|name| scene.child(host, name).is_none())
             .unwrap_or_default();
         let mut values = vec![
-            (
-                "ControlName",
-                if is_picture { "ImagePanel" } else { "CExLabel" },
-            ),
+            ("ControlName", control),
             ("fieldName", &name),
             ("xpos", &place[0]),
             ("ypos", &place[1]),
@@ -949,15 +1406,25 @@ impl Edit<'_> {
             ("visible", "1"),
             ("enabled", "1"),
         ];
-        if is_picture {
-            values.extend([("image", value), ("scaleImage", "1")]);
-        } else {
-            values.extend([
-                ("labelText", value),
+        match new {
+            New::Image(image) => {
+                values.extend([("image", image.as_str()), ("scaleImage", "1")]);
+                // Shapes are white, so they take any colour.
+                if image.contains("/shape_") {
+                    values.push(("drawcolor", "236 227 203 255"));
+                }
+            }
+            New::Text(words) => values.extend([
+                ("labelText", words.as_str()),
                 ("font", "HudFontMediumSmall"),
                 ("fgcolor", "TanLight"),
                 ("textAlignment", "center"),
-            ]);
+            ]),
+            New::Box { rounded } => values.extend([
+                ("bgcolor_override", "236 227 203 255"),
+                ("paintbackground", "1"),
+                ("paintbackgroundtype", if *rounded { "2" } else { "0" }),
+            ]),
         }
         let bytes = hud.read(&path).ok_or(ChangeError::Gone)?;
         let mut doc = Document::parse(bytes);
@@ -972,8 +1439,13 @@ impl Edit<'_> {
 
     /// Takes a panel out of every file of the HUD that describes it.
     fn remove(&self, hud: &mut Hud, id: PanelId) -> Result<(), ChangeError> {
+        self.remove_all(hud, &[id])
+    }
+
+    /// Takes some panels out of every file of the HUD that describes them.
+    fn remove_all(&self, hud: &mut Hud, ids: &[PanelId]) -> Result<(), ChangeError> {
         let mut by_file: BTreeMap<&str, Vec<NodeId>> = BTreeMap::new();
-        for block in &self.scene.panel(id).blocks {
+        for block in ids.iter().flat_map(|&id| &self.scene.panel(id).blocks) {
             let file = &self.scene.layouts()[block.layout].files[block.origin.file];
             let list = by_file.entry(file).or_default();
             // The same file can be read for more than one panel.
@@ -1060,6 +1532,64 @@ impl Edit<'_> {
     }
 
     fn write(&self, hud: &mut Hud, sets: &[Set]) -> Result<(), ChangeError> {
+        // Copies that make shadows and glows change along with what they copy.
+        const MIRRORED: [&str; 14] = [
+            "wide",
+            "tall",
+            "font",
+            "labelText",
+            "image",
+            "textAlignment",
+            "rotation",
+            "visible",
+            "scaleImage",
+            "wrap",
+            "centerwrap",
+            "textinsetx",
+            "paintbackgroundtype",
+            "tileImage",
+        ];
+        let mut all: Vec<Set> = sets.to_vec();
+        for set in sets {
+            if !MIRRORED.contains(&set.key) {
+                continue;
+            }
+            for (copy, kind) in view::copies(self.scene, set.panel) {
+                if all.iter().any(|s| s.panel == copy && s.key == set.key) {
+                    continue;
+                }
+                let value = match (set.key, kind) {
+                    ("font", Copy::Glow) => {
+                        let height = self.scene.panel(Scene::ROOT).rect.height;
+                        let blurred = self
+                            .scene
+                            .panel(copy)
+                            .setting("font")
+                            .and_then(|f| hud.scheme().font(f, height).map(|f| f.effects));
+                        let mut effects = hud
+                            .scheme()
+                            .font(&set.value, height)
+                            .map(|f| f.effects)
+                            .unwrap_or_default();
+                        effects.blur = blurred.map_or(4, |b| b.blur.max(1));
+                        effects.additive = true;
+                        scheme::font_with(hud, &set.value, effects)
+                            .map_err(|e| ChangeError::File(scheme::FILE.to_owned(), e))?
+                    }
+                    _ => set.value.clone(),
+                };
+                all.push(Set {
+                    panel: copy,
+                    key: set.key,
+                    value,
+                });
+            }
+        }
+        self.write_plain(hud, &all)
+    }
+
+    /// Writes values, and nothing more.
+    fn write_plain(&self, hud: &mut Hud, sets: &[Set]) -> Result<(), ChangeError> {
         // A whole file at a time, because adding to one moves the ids that the
         // scene knows.
         let mut by_layout: BTreeMap<usize, Vec<(PanelId, &str, &str)>> = BTreeMap::new();

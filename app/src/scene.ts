@@ -18,11 +18,17 @@ export class Scene {
   ) {
     this.byId = new Map(view.elements.map((e) => [e.id, e]));
     for (const e of view.elements) {
-      if (!e.parent) continue;
+      // Shadows and glows go along with what they're of.
+      if (!e.parent || e.effect_of || e.sample) continue;
       const list = this.children.get(e.parent);
       if (list) list.push(e);
       else this.children.set(e.parent, [e]);
     }
+  }
+
+  /** Whether stand-ins show what the game draws here. */
+  hasStandIns(e: Element): boolean {
+    return this.view.elements.some((other) => other.sample && other.parent === e.id);
   }
 
   parts(id: string): readonly Element[] {
@@ -31,6 +37,11 @@ export class Scene {
 
   /** Whether it's switched on, whatever it's inside. */
   isOn(e: Element): boolean {
+    // Stand-ins go along with what they're copies of, or what they're in.
+    const original = e.sample ? this.byId.get(e.id.split('~')[0]!) : undefined;
+    if (original && original !== e) return this.isOn(original);
+    const of = e.effect_of && this.byId.get(e.effect_of);
+    if (of) return this.isOn(of);
     return this.eyes[e.id] ?? e.shown;
   }
 
@@ -138,6 +149,31 @@ export class Scene {
     return this.mainThings().filter((e) => hasSize(e.area) && !this.ink(e));
   }
 
+  /** Pairs of the main things that run into each other, by id. */
+  bumps(): Map<string, [Element, Element]> {
+    const things = this.mainThings()
+      .filter((e) => !this.covers(e) && !this.isArt(e))
+      .map((e) => [e, this.ink(e)] as const)
+      .filter((pair): pair is readonly [Element, Area] => !!pair[1]);
+    const found = new Map<string, [Element, Element]>();
+    for (const [i, [a, inA]] of things.entries()) {
+      for (const [b, inB] of things.slice(i + 1)) {
+        // A pixel or two is rounding, not a problem.
+        const across = Math.min(inA[0] + inA[2], inB[0] + inB[2]) - Math.max(inA[0], inB[0]);
+        const down = Math.min(inA[1] + inA[3], inB[1] + inB[3]) - Math.max(inA[1], inB[1]);
+        if (across > 2 && down > 2) found.set([a.id, b.id].sort().join(' '), [a, b]);
+      }
+    }
+    return found;
+  }
+
+  /** A big picture, like a menu's character art, that things sit on. */
+  private isArt(e: Element): boolean {
+    const [, , w, h] = this.extent(e);
+    const words = (x: Element): boolean => !!x.text || this.parts(x.id).some(words);
+    return !words(e) && w * h > 0.15 * this.width * this.height;
+  }
+
   private mainThings(): Element[] {
     return this.view.main
       .map((id) => this.byId.get(id))
@@ -165,6 +201,7 @@ export class Scene {
    */
   pick(x: number, y: number, selected: string | null): Element | null {
     const hits = this.visible()
+      .filter((e) => !e.effect_of && !e.sample)
       .filter((e) => (e.by_game ? this.onEdge(e, x, y) : e.parent || this.parts(e.id).length === 0) && contains(e.area, x, y))
       // The smallest is the most specific. On a tie, the one drawn last is on top.
       .sort(
@@ -231,9 +268,14 @@ export class Scene {
  */
 export function warnings(shapes: readonly Scene[]): (string | undefined)[] {
   const lost = shapes.map((scene) => scene.lost());
-  return lost.map((here) => {
+  const bumps = shapes.map((scene) => scene.bumps());
+  return lost.map((here, i) => {
     const one = here.find((e) => lost.some((there) => !there.some((other) => other.id === e.id)));
-    return one && `${one.name} is off screen`;
+    if (one) return `${one.name} is off screen`;
+    // Things that are apart on another shape but meet on this one. Ones that
+    // meet everywhere are meant to.
+    const pair = [...bumps[i]!].find(([key]) => bumps.some((there) => !there.has(key)))?.[1];
+    return pair && `${pair[0].name} runs into ${pair[1].name}`;
   });
 }
 

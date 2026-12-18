@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use base64::prelude::{Engine, BASE64_STANDARD};
 use hud_core::assets::{self, Installed};
-use hud_core::edit::{Change, Painted};
+use hud_core::edit::{self, Change, Painted, ShapeKind};
 use hud_core::save::{self, SaveError};
 use hud_core::view::{describe, Element, Kind, Request, View};
 use hud_core::{steam, Game, Hud, Moment, Owner};
@@ -113,14 +113,31 @@ pub(crate) fn list() -> Value {
             true, json!({ "id": id, "path": { "type": "string", "description": "Full path of the image." } }), &["id", "path"], edits.clone()
         ),
         tool(
-            "add_element", "Add an image or text",
-            "Adds an image or some text. Give either path or text. Without a group, it stands on its own. With one, it moves along with it, but TF2 only draws what's inside the group's own box, so check with see_screen.",
+            "add_element", "Add an image, text or a shape",
+            "Adds an image, some text or a shape. Give one of path, text or shape. Without a group, it stands on its own. With one, it moves along with it, but TF2 only draws what's inside the group's own box, so check with see_screen. Rectangles are drawn by the game; other shapes are white images, coloured with set_colour on their image.",
             true, json!({
                 "group": { "type": "string", "description": "The id of an element to add it beside. Leave it out for something that stands on its own." },
                 "left": { "type": "number" }, "top": { "type": "number" },
                 "new_width": { "type": "number" }, "new_height": { "type": "number" },
-                "path": { "type": "string" }, "text": { "type": "string" }
+                "path": { "type": "string" }, "text": { "type": "string" },
+                "shape": { "type": "string", "enum": ["rectangle", "rounded", "ellipse", "triangle", "star", "diamond"] }
             }), &["left", "top", "new_width", "new_height"], edits.clone()
+        ),
+        tool(
+            "set_effect", "Add or remove a quick effect",
+            "Gives an element a shadow, glow or outline, or takes it away when colour is left out. A shadow is a copy behind that follows it. On text, a glow is a blurred copy, and TF2 always draws outlines black and a pixel wide. On images that this HUD added, outlines and glows are drawn into the image.",
+            true, json!({
+                "id": id,
+                "effect": { "type": "string", "enum": ["shadow", "glow", "outline"] },
+                "red": { "type": "integer" }, "green": { "type": "integer" }, "blue": { "type": "integer" },
+                "opacity": { "type": "integer", "description": "From 0 to 255. Solid if left out." },
+                "size": { "type": "number", "description": "In pixels: how far away a shadow is, or how wide a glow or outline is." }
+            }), &["id", "effect"], edits.clone()
+        ),
+        tool(
+            "rotate_element", "Turn an image",
+            "Turns an image clockwise. TF2 turns its own images by quarter turns only; images this HUD added can go to any angle.",
+            true, json!({ "id": id, "degrees": { "type": "number" } }), &["id", "degrees"], edits.clone()
         ),
         tool(
             "stack_element", "Put an element in front or behind",
@@ -586,6 +603,27 @@ fn to_change(name: &str, arguments: &Value) -> Option<Result<Change, String>> {
             colour: [c.red, c.green, c.blue, c.opacity.unwrap_or(255)],
         }),
         "reset_element" => read(arguments).map(|Id { id }| Change::Reset { id }),
+        "set_effect" => read(arguments).map(|e: Fx| {
+            let colour = e
+                .red
+                .zip(e.green)
+                .zip(e.blue)
+                .map(|((r, g), b)| [r, g, b, e.opacity.unwrap_or(255)]);
+            let size = e.size.unwrap_or(4.0);
+            let effect = match e.effect.as_str() {
+                "glow" => edit::Effect::Glow { colour, size },
+                "outline" => edit::Effect::Outline { colour, size },
+                _ => edit::Effect::Shadow {
+                    colour,
+                    distance: size,
+                },
+            };
+            Change::Effect { id: e.id, effect }
+        }),
+        "rotate_element" => read(arguments).map(|t: Turn| Change::Rotate {
+            id: t.id,
+            degrees: t.degrees,
+        }),
         "stack_element" => read(arguments).map(|Stack { id, front }| Change::Stack { id, front }),
         "remove_element" => read(arguments).map(|Id { id }| Change::Remove { id }),
         "set_image" | "set_picture" => read(arguments).and_then(|With { id, path }| {
@@ -600,19 +638,25 @@ fn to_change(name: &str, arguments: &Value) -> Option<Result<Change, String>> {
             let area = [new.left, new.top, new.new_width, new.new_height];
             let words = new.text.unwrap_or_default();
             let (name, picture) = match &new.path {
+                _ if new.shape.is_some() => (String::new(), None),
                 Some(path) if words.is_empty() => {
                     let (name, picture) = picture(path)?;
                     (name, Some(picture))
                 }
                 _ if !words.is_empty() => (String::new(), None),
-                _ => return Err("Give either path or text.".to_owned()),
+                _ => return Err("Give one of path, text or shape.".to_owned()),
             };
             Ok(Change::Add {
                 id: new.group,
                 area,
-                words,
+                words: if new.shape.is_some() {
+                    String::new()
+                } else {
+                    words
+                },
                 name,
                 picture,
+                shape: new.shape,
             })
         }),
         "set_font" => read(arguments).map(
@@ -697,6 +741,24 @@ struct New {
     path: Option<String>,
     #[serde(alias = "words")]
     text: Option<String>,
+    shape: Option<ShapeKind>,
+}
+
+#[derive(Deserialize)]
+struct Fx {
+    id: String,
+    effect: String,
+    red: Option<u8>,
+    green: Option<u8>,
+    blue: Option<u8>,
+    opacity: Option<u8>,
+    size: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct Turn {
+    id: String,
+    degrees: f64,
 }
 
 #[derive(Deserialize)]

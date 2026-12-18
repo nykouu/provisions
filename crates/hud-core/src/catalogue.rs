@@ -5,7 +5,7 @@
 //! file can't say when. So this picks a moment, which is a Soldier at full
 //! health on a map with control points unless someone asks for another.
 
-use crate::moment::{Class, Mode, Moment};
+use crate::moment::{Class, Holding, Mode, Moment};
 
 /// One thing a player would point at.
 pub(crate) struct Group {
@@ -29,6 +29,14 @@ pub(crate) enum When {
     Never,
     Class(&'static [Class]),
     Mode(&'static [Mode]),
+    /// Holding something with an item meter.
+    Meter,
+    /// A Demoman holding a shield.
+    Shield,
+    /// Aiming at someone.
+    Aiming,
+    /// A Spy in disguise.
+    Disguised,
 }
 
 impl When {
@@ -38,6 +46,10 @@ impl When {
             Self::Never => false,
             Self::Class(list) => list.contains(&moment.class),
             Self::Mode(list) => list.contains(&moment.mode),
+            Self::Meter => !matches!(moment.holding, Holding::Nothing | Holding::Shield),
+            Self::Shield => moment.holding == Holding::Shield && moment.class == Class::Demoman,
+            Self::Aiming => moment.aiming,
+            Self::Disguised => moment.disguised && moment.class == Class::Spy,
         }
     }
 }
@@ -166,7 +178,14 @@ pub(crate) const MAIN_HUD: &[Group] = &[
         &["HudMatchStatus", "ObjectiveStatusTimePanel"],
         "Round timer",
         "",
-        When::Mode(&[Mode::Points, Mode::Flag, Mode::Payload, Mode::PayloadRace]),
+        When::Mode(&[
+            Mode::Points,
+            Mode::Flag,
+            Mode::Payload,
+            Mode::PayloadRace,
+            Mode::PassTime,
+            Mode::Halloween,
+        ]),
         &[
             forced("TimePanelValue", "Time left", "5:00"),
             part("TimePanelBG", "Timer background", ""),
@@ -177,7 +196,12 @@ pub(crate) const MAIN_HUD: &[Group] = &[
         &["HudControlPointIcons"],
         "Control points",
         "Maps with points",
-        When::Mode(&[Mode::Points, Mode::KingOfTheHill]),
+        When::Mode(&[
+            Mode::Points,
+            Mode::KingOfTheHill,
+            Mode::Arena,
+            Mode::Halloween,
+        ]),
         &[],
     ),
     group(&["HudDeathNotice"], "Kill feed", "", When::Always, &[]),
@@ -212,22 +236,28 @@ pub(crate) const MAIN_HUD: &[Group] = &[
         When::Class(&[Class::Demoman]),
     ),
     open(
+        &["DisguiseStatus"],
+        "Disguise status",
+        "Spy in disguise",
+        When::Disguised,
+    ),
+    open(
         &["HudDemomanCharge"],
         "Shield charge",
         "Demoman with a shield",
-        When::Never,
+        When::Shield,
     ),
     open(
         &["HudItemEffectMeter"],
         "Item meter",
         "With some weapons",
-        When::Never,
+        When::Meter,
     ),
     open(
         &["CMainTargetID"],
         "Who you're looking at",
         "When aiming at someone",
-        When::Never,
+        When::Aiming,
     ),
     open(
         &["BuildingStatus_Engineer"],
@@ -278,13 +308,6 @@ pub(crate) const MAIN_HUD: &[Group] = &[
         When::Never,
     ),
     group(
-        &["DisguiseStatus"],
-        "Disguise status",
-        "Spy only",
-        When::Never,
-        &[],
-    ),
-    group(
         &["HudVoiceStatus"],
         "Who's talking",
         "Voice chat",
@@ -292,30 +315,77 @@ pub(crate) const MAIN_HUD: &[Group] = &[
         &[],
     ),
     group(&["CHudVote"], "Votes", "During a vote", When::Never, &[]),
+    open(
+        &["HudMannVsMachineStatus"],
+        "Wave status",
+        "Mann vs. Machine",
+        When::Mode(&[Mode::MannVsMachine]),
+    ),
+    open(
+        &["CurrencyStatusPanel"],
+        "Money",
+        "Mann vs. Machine",
+        When::Mode(&[Mode::MannVsMachine]),
+    ),
+    open(
+        &["HudArenaPlayerCount"],
+        "Players left",
+        "Arena",
+        When::Mode(&[Mode::Arena]),
+    ),
+    open(
+        &["HudObjectiveStatus", "HudPasstime"],
+        "PASS Time",
+        "PASS Time",
+        When::Mode(&[Mode::PassTime]),
+    ),
+    open(
+        &["HudObjectiveStatus", "ObjectiveStatusRobotDestruction"],
+        "Robot or player destruction score",
+        "Robot Destruction and Player Destruction",
+        When::Mode(&[Mode::RobotDestruction, Mode::PlayerDestruction]),
+    ),
+    open(
+        &["HudBossHealth"],
+        "Boss health",
+        "Halloween bosses",
+        When::Mode(&[Mode::Halloween]),
+    ),
+    open(
+        &["HudSpellMenu"],
+        "Spell",
+        "Halloween spells",
+        When::Mode(&[Mode::Halloween]),
+    ),
 ];
 
 /// What the game would put in place of blanks like `%Health%`.
 /// The moment itself decides some more, such as health.
 const BLANKS: &[(&str, &str)] = &[
+    ("actiontext", "Press H to cast"),
     ("activepipes", "2"),
     ("assists", "3"),
     ("backstabs", "0"),
-    ("blueteamname", "BLU"),
-    ("blueteamplayercount", "12 players"),
-    ("blueteamscore", "2"),
+    ("blue_alive", "6"),
     ("bluecount", "11"),
     ("bluenamelabel", "BLU"),
     ("bluescore", "1"),
     ("bluestate", "Ready"),
+    ("blueteamname", "BLU"),
+    ("blueteamplayercount", "12 players"),
+    ("blueteamscore", "2"),
     ("bonus", "0"),
     ("captures", "2"),
     ("classhighlighttext", "Soldier"),
+    ("counttext", "1"),
+    ("currency", "$400"),
     ("damage", "2150"),
     ("deaths", "7"),
     ("defenses", "1"),
     ("descriptionlabel", "Time to beat"),
     ("destruction", "1"),
     ("detailslabel", "Winning capture: You"),
+    ("disguisename", "Medic"),
     ("dominations", "1"),
     ("gametype", "Control Points"),
     ("headshots", "0"),
@@ -341,6 +411,7 @@ const BLANKS: &[(&str, &str)] = &[
     ("playerscore", "34"),
     ("pointslabel", "2 points"),
     ("progresscount", "0"),
+    ("red_alive", "5"),
     ("redcount", "12"),
     ("rednamelabel", "RED"),
     ("redscore", "0"),
@@ -351,6 +422,7 @@ const BLANKS: &[(&str, &str)] = &[
     ("revenge", "0"),
     ("score", "34"),
     ("scoretobeat", "3:20"),
+    ("selectedspell", "Fireball"),
     ("server", "A TF2 server"),
     ("servertime", "18:40"),
     ("servertimeleft", "30:00"),
@@ -364,6 +436,8 @@ const BLANKS: &[(&str, &str)] = &[
     ("topplayerslabel", "Best players"),
     ("tournamentstatelabel", "Waiting for teams to get ready"),
     ("waitingtoplay", ""),
+    ("wave_count", "Wave 3 / 7"),
+    ("weaponname", "Syringe Gun"),
     ("winconditions", "First to 5 wins"),
     ("winningteamlabel", "BLU wins!"),
     ("winreasonlabel", "BLU captured every point"),
@@ -531,6 +605,13 @@ const NAMES: &[(&str, &str)] = &[
     ("playerpanels_kv", "Player card"),
     ("topbar", "Top bar"),
     ("BuildingStatusItem", "Building"),
+    ("CharInfoLoadoutSubPanel", "Items page"),
+    ("class_loadout_panel", "Loadout"),
+    ("backpack_panel", "Backpack"),
+    ("crafting_panel", "Crafting"),
+    ("armory_panel", "Catalog"),
+    ("StorePage", "Store page"),
+    ("Sheet", "Tabs"),
 ];
 
 /// Turns a raw name into words, for anything not listed above.
@@ -545,6 +626,7 @@ pub(crate) fn humanise(raw: &str) -> String {
     for (start, name) in [
         ("MyText", "Your text"),
         ("MyImage", "Your image"),
+        ("MyShape", "Your shape"),
         // What they were called before.
         ("MyWords", "Your text"),
         ("MyPicture", "Your image"),

@@ -353,7 +353,9 @@ ol {
   min-width: 0;
 }
 .file-view optgroup,
-.file-view option {
+.file-view option,
+.screens optgroup,
+.screens option {
   background: var(--bg);
   color: var(--text);
 }
@@ -427,16 +429,80 @@ ol {
   inset: 0;
   pointer-events: none;
 }
-.stage .grip-hit {
+/* The kit's own outline and grip make way for the handles. */
+.frame .hk-sel {
+  display: none;
+}
+
+/* Handles, like in image editors */
+.handles {
   position: absolute;
-  width: 28px;
-  height: 28px;
-  margin: -14px 0 0 -14px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  cursor: nwse-resize;
+  inset: 0;
+  pointer-events: none;
+}
+.handles .outline {
+  position: absolute;
+  outline: 1px solid var(--select);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), inset 0 0 0 1px rgba(0, 0, 0, 0.6);
+}
+.handle {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  translate: -50% -50%;
+  background: #fff;
+  border: 1px solid #1d1b19;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35);
+  pointer-events: auto;
   touch-action: none;
+}
+/* More to grab than to see. */
+.handle::before,
+.turn::before {
+  content: '';
+  position: absolute;
+  inset: -7px;
+}
+.handle:hover,
+.turn:hover {
+  background: var(--select);
+}
+.spinner {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+.stalk {
+  position: absolute;
+  left: -0.5px;
+  bottom: 0;
+  width: 1px;
+  background: var(--select);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4);
+}
+.turn {
+  position: absolute;
+  left: 0;
+  width: 13px;
+  height: 13px;
+  translate: -50% -50%;
+  border-radius: 50%;
+  background: #fff;
+  border: 1px solid #1d1b19;
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+}
+.degrees {
+  position: absolute;
+  left: 0;
+  translate: -50% -50%;
+  padding: 3px 6px;
+  border-radius: 3px;
+  background: #1d1b19;
+  color: #fff;
+  font: 700 12px/1 var(--font-body);
+  white-space: nowrap;
 }
 .viewer > header .saved {
   white-space: nowrap;
@@ -970,4 +1036,131 @@ ol {
   white-space: pre-wrap;
   user-select: text;
   -webkit-user-select: text;
+}
+
+/* The list, sorted into kinds, with what's inside each thing */
+.kind + .kind {
+  margin-top: 6px;
+}
+.kind-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 8px 6px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  text-align: left;
+  cursor: pointer;
+}
+.kind-name:hover {
+  color: var(--text);
+}
+.kind-name .count {
+  margin-left: auto;
+  font: 400 12px/1 var(--font-body);
+  opacity: 0.7;
+}
+.tree-row {
+  display: flex;
+  align-items: stretch;
+}
+.tree-row > .hk-row {
+  flex: 1;
+  min-width: 0;
+}
+.opener {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+button.opener:hover {
+  color: var(--text);
+}
+/* A small triangle that points down when open. */
+.opener > span,
+.opener-mark {
+  width: 0;
+  height: 0;
+  border: 4px solid transparent;
+  border-left: 6px solid currentColor;
+  border-right: 0;
+  transition: rotate 0.1s;
+}
+.opener > span[data-open],
+.opener-mark[data-open] {
+  rotate: 90deg;
+}
+
+/* Shapes and effects */
+.shapes-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.shape-choice {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 12px 6px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--plate);
+  color: var(--text);
+  font: 400 13px/1.2 var(--font-body);
+  cursor: pointer;
+}
+.shape-choice svg {
+  width: 40px;
+  height: 40px;
+  fill: var(--tan-200);
+}
+.shape-choice:hover,
+.shape-choice:focus-visible {
+  background: var(--tan-200);
+  color: var(--ink);
+  outline: none;
+}
+.shape-choice:hover svg,
+.shape-choice:focus-visible svg {
+  fill: var(--ink);
+}
+.details section > .pair + .hk-btn {
+  width: 100%;
+  margin-top: 8px;
+}
+.effect + .effect {
+  margin-top: 4px;
+}
+.effect > .muted {
+  margin: 0 0 6px 36px;
+}
+.effect-settings {
+  display: grid;
+  gap: 6px;
+  margin: 2px 0 8px 36px;
+}
+
+/* The screen-shape previews draw the real screen, small. */
+.hk-ratio .scr .snapshot {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+.hk-ratio .scr .snapshot .by-game span {
+  display: none;
+}
+
+/* A place the game fills, already shown by stand-ins. */
+.thing.by-game.quiet {
+  border: 0;
+  background: none;
 }
