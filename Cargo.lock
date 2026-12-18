@@ -1458,11 +1458,11 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "hud-assets"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "hud-calibrate"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hud-assets",
  "hud-layout",
@@ -1470,7 +1470,7 @@ dependencies = [
 
 [[package]]
 name = "hud-check"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hud-assets",
  "hud-kv",
@@ -1478,7 +1478,7 @@ dependencies = [
 
 [[package]]
 name = "hud-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fontdb",
  "hud-assets",
@@ -1491,18 +1491,18 @@ dependencies = [
 
 [[package]]
 name = "hud-kv"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "hud-layout"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hud-kv",
 ]
 
 [[package]]
 name = "hud-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ab_glyph",
  "base64 0.22.1",
@@ -2615,7 +2615,7 @@ dependencies = [
 
 [[package]]
 name = "provisions"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dirs",
  "hud-core",
