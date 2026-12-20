@@ -109,8 +109,12 @@ pub(crate) fn list() -> Value {
         tool("set_value", "Set a raw value", "Sets one raw value of an element, such as fgcolor, zpos, visible or labelText.", true, json!({ "id": id, "key": { "type": "string" }, "value": { "type": "string" } }), &["id", "key", "value"], edits.clone()),
         tool(
             "set_image", "Change an image",
-            "Makes an element show a PNG, JPEG, WebP or GIF from this computer. It's converted for TF2 and keeps its shape, and moving ones keep moving. On a 3D backdrop, it takes the backdrop's place.",
-            true, json!({ "id": id, "path": { "type": "string", "description": "Full path of the image." } }), &["id", "path"], edits.clone()
+            "Makes an element show a PNG, JPEG, WebP or GIF from this computer. It's converted for TF2 and keeps its shape, and moving ones keep moving. On a 3D backdrop, it takes the backdrop's place. On an image button in a menu, `when` sets the image it swaps to while hovered or clicked instead; an empty path takes that swap away.",
+            true, json!({
+                "id": id,
+                "path": { "type": "string", "description": "Full path of the image." },
+                "when": { "type": "string", "enum": ["always", "hovered", "clicked"], "description": "For image buttons only. Always if left out." }
+            }), &["id", "path"], edits.clone()
         ),
         tool(
             "add_element", "Add an image, text or a shape",
@@ -626,12 +630,19 @@ fn to_change(name: &str, arguments: &Value) -> Option<Result<Change, String>> {
         }),
         "stack_element" => read(arguments).map(|Stack { id, front }| Change::Stack { id, front }),
         "remove_element" => read(arguments).map(|Id { id }| Change::Remove { id }),
-        "set_image" | "set_picture" => read(arguments).and_then(|With { id, path }| {
-            let (name, picture) = picture(&path)?;
+        "set_image" | "set_picture" => read(arguments).and_then(|With { id, path, when }| {
+            // Nothing to show takes a hover or click image away.
+            let (name, picture) = if path.is_empty() && when != edit::Moment::Always {
+                (String::new(), None)
+            } else {
+                let (name, picture) = picture(&path)?;
+                (name, Some(picture))
+            };
             Ok(Change::Picture {
                 id,
                 name,
-                picture: Some(picture),
+                picture,
+                when,
             })
         }),
         "add_element" => read(arguments).and_then(|new: New| {
@@ -728,6 +739,8 @@ struct Stack {
 struct With {
     id: String,
     path: String,
+    #[serde(default)]
+    when: edit::Moment,
 }
 
 #[derive(Deserialize)]

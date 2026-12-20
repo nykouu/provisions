@@ -83,6 +83,7 @@
 .hk-row small{display:block;font:400 12px/1.35 var(--font-body);font-weight:400;color:var(--text-muted)}
 .hk-row.on small{color:var(--text)}
 .hk-row.off>button:first-child{color:var(--text-muted)}
+.hk-row>.lock{display:flex;align-items:center;padding:8px var(--space-3);color:var(--text-muted)}
 
 .hk-slot{width:112px;border:2px solid var(--plate);border-radius:var(--radius-md);background:var(--well);padding:0;display:flex;flex-direction:column;overflow:hidden;position:relative}
 .hk-slot:hover{border-color:var(--text)}

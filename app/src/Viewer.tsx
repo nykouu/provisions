@@ -10,11 +10,11 @@ import { FontPicker } from './FontPicker';
 import { loadHudFonts } from './fonts';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { Button, Checkbox, IconButton, Notice, RatioPreview, Tabs } from './kit/kit';
-import { Scene, warnings, type Eyes } from './scene';
+import { Scene, warnings, withMoment, type Eyes } from './scene';
 import { MomentBar, USUAL } from './MomentBar';
 import { AskShape } from './Shapes';
 import { SideList } from './SideList';
-import { Snapshot, Stage, type Move, type Spot } from './Stage';
+import { chosenTogether, Snapshot, Stage, type Move, type Spot } from './Stage';
 import { SHAPES, useEditor } from './useEditor';
 
 /** The two that people change most have tabs, and the rest are in a list. */
@@ -59,6 +59,9 @@ const GROUPS: Record<string, Record<string, api.Kind>> = {
   },
   Menus: {
     'Find a game': 'find-game',
+    'Casual queue': 'casual-queue',
+    'Competitive queue': 'competitive-queue',
+    'Mann vs. Machine queue': 'mvm-queue',
     'Advanced options': 'advanced-options',
     Achievements: 'achievements',
     Contracts: 'contracts',
@@ -95,7 +98,31 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
   const [shape, setShape] = useState(2);
   const [compact, setCompact] = useState(opened.plays_compact);
   const [eyes, setEyes] = useState<Eyes>({});
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, choose] = useState<string | null>(null);
+  /** Others chosen along with it, with Shift. */
+  const [also, setAlso] = useState<ReadonlySet<string>>(new Set());
+  /** An image button shown as it looks while hovered or clicked. */
+  const [preview, setPreview] = useState<{ button: string; when: api.When } | null>(null);
+  /** Chooses one thing on its own. */
+  const setSelected = useCallback((id: string | null) => {
+    choose(id);
+    setAlso(new Set());
+    setPreview(null);
+  }, []);
+  /** Adds one more to what's chosen, or takes it away again. */
+  const toggleChosen = (id: string) => {
+    if (!selected) return setSelected(id);
+    if (id === selected) {
+      // The next one along takes its place.
+      const [next, ...rest] = [...also];
+      choose(next ?? null);
+      setAlso(new Set(rest));
+      return;
+    }
+    const next = new Set(also);
+    if (!next.delete(id)) next.add(id);
+    setAlso(next);
+  };
   const [big, setBig] = useState(false);
   const [advanced, setAdvanced] = useState(false);
   const [file, setFile] = useState<{ file: string; line: number } | null>(null);
@@ -112,7 +139,12 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
   const editor = useEditor(SCREENS[tab]!, compact, shape, moment);
   const { loaded, version, refresh, status, move, setMove, change, undo, redo, settled, setError } = editor;
 
-  const scene = useMemo(() => loaded && sceneFor(loaded.view, loaded.shape, eyes), [loaded, eyes]);
+  const scene = useMemo(
+    () =>
+      loaded &&
+      sceneFor(preview ? withMoment(loaded.view, preview.button, preview.when) : loaded.view, loaded.shape, eyes),
+    [loaded, eyes, preview],
+  );
   const small = useMemo(() => loaded?.small.map((view, i) => sceneFor(view, i, eyes)), [loaded, eyes]);
   const problems = useMemo(() => warnings(small ?? []), [small]);
   const choice = selected ? scene?.byId.get(selected) : undefined;
@@ -134,9 +166,29 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
 
   const drop = (to: Move) => {
     setMove(to);
-    const letters = (scene?.parts(to.id).length ?? 0) > 0;
-    void change({ do: 'place', id: to.id, from: to.from, to: to.to, letters });
+    if (!scene) return;
+    const main = scene.byId.get(to.id);
+    const together = main && also.size && to.id === selected ? chosenTogether(scene, main, also) : null;
+    if (!together || together.length < 2) {
+      const letters = scene.parts(to.id).length > 0;
+      void change({ do: 'place', id: to.id, from: to.from, to: to.to, letters });
+      return;
+    }
+    // The box went round all of them, so each one keeps its place in it.
+    const [sx, sy] = [to.to[2] / to.from[2] || 1, to.to[3] / to.from[3] || 1];
+    const label = `together ${Date.now()}`;
+    for (const e of together) {
+      const from = scene.extent(e);
+      const there: api.Area = [
+        to.to[0] + (from[0] - to.from[0]) * sx,
+        to.to[1] + (from[1] - to.from[1]) * sy,
+        from[2] * sx,
+        from[3] * sy,
+      ];
+      void change({ do: 'place', id: e.id, from, to: there, letters: scene.parts(e.id).length > 0 }, label);
+    }
   };
+
 
   /** Saves, asking whatever needs asking, then carries on. */
   const save = useCallback(
@@ -262,6 +314,13 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
     const path = await api.pickPicture();
     if (path) usePicture(e, path);
   };
+  /** Gives an image button a picture for while it's hovered or clicked, or takes it away. */
+  const momentPicture = async (e: api.Element, when: api.When, remove = false) => {
+    const path = remove ? null : await api.pickPicture();
+    if (!remove && !path) return;
+    await change({ do: 'picture', id: e.id, name: '', when }, '', path);
+    setPreview(remove ? null : { button: e.id, when });
+  };
   const openFont = (e: api.Element) =>
     e.text && setAsking({ what: 'font', id: e.id, words: e.text.words, family: e.text.family });
 
@@ -366,15 +425,21 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
         const [dx, dy] = { arrowleft: [-step, 0], arrowright: [step, 0], arrowup: [0, -step], arrowdown: [0, step] }[
           key
         ] as [number, number];
-        const from = scene.extent(choice);
-        const to: api.Area = [from[0] + dx, from[1] + dy, from[2], from[3]];
-        void change({ do: 'place', id: choice.id, from, to, letters: false }, `nudge ${choice.id}`);
+        const chosen = [choice, ...[...also].map((id) => scene.byId.get(id))].filter(
+          (e): e is api.Element => !!e && !e.locked && !e.sample,
+        );
+        const label = `nudge ${chosen.map((e) => e.id).join(' ')}`;
+        for (const e of chosen) {
+          const from = scene.extent(e);
+          const to: api.Area = [from[0] + dx, from[1] + dy, from[2], from[3]];
+          void change({ do: 'place', id: e.id, from, to, letters: false }, label);
+        }
       } else return;
       e.preventDefault();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [asking, choice, scene, shape, change, undo, redo, save]);
+  }, [asking, choice, also, scene, shape, change, undo, redo, save, setSelected]);
 
   const changeTab = (name: string) => {
     setTab(name);
@@ -441,7 +506,8 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
                 main={main}
                 others={others}
                 selected={selected}
-                onSelect={setSelected}
+                also={also}
+                onSelect={(id, adding) => (adding ? toggleChosen(id) : setSelected(id))}
                 onMenu={(id, at) => setMenu({ id, spot: { window: at, screen: [-1, -1] } })}
                 onVisible={(id, on) => setEyes({ ...eyes, [id]: on })}
               />
@@ -480,6 +546,8 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
               width={at.width}
               height={at.height}
               selected={selected}
+              also={also}
+              onToggle={toggleChosen}
               move={move}
               onMove={setMove}
               onDrop={drop}
@@ -532,6 +600,9 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
               onOpenFile={setFile}
               onChange={change}
               onPicture={changePicture}
+              onMomentPicture={(e, when, remove) => void momentPicture(e, when, remove)}
+              preview={preview?.when ?? 'always'}
+              onPreview={(button, when) => setPreview(when === 'always' ? null : { button, when })}
               onAddPicture={addPicture}
               onAddWords={addWords}
               onAddShape={addShape}

@@ -1,11 +1,11 @@
 // What's known about the chosen thing: plain words on top, raw values below.
 import { useState } from 'react';
-import type { Change, Colour, Element, Setting, Source } from './api';
+import type { Change, Colour, Element, Setting, Source, When } from './api';
 import { ColourRow } from './ColourRow';
 import { Effects } from './Effects';
 import { Advanced, AnchorPad, Button, Notice, Segmented } from './kit/kit';
 import { NumberBox } from './NumberBox';
-import { grow, sides, type Scene } from './scene';
+import { grow, imageButton, momentPicture, sides, type Scene } from './scene';
 import { turning } from './Stage';
 
 interface Props {
@@ -18,6 +18,11 @@ interface Props {
   /** Changes with the same label are undone together. */
   onChange: (change: Change, label?: string) => Promise<void>;
   onPicture: (e: Element) => void;
+  /** Gives an image button a picture for a moment, or takes it away. */
+  onMomentPicture: (button: Element, when: When, remove: boolean) => void;
+  /** Which moment an image button is shown at. */
+  preview: When;
+  onPreview: (button: string, when: When) => void;
   /** Adds to a group, or on its own if there's none. */
   onAddPicture: (e: Element | null) => void;
   onAddWords: (e: Element | null) => void;
@@ -57,6 +62,7 @@ export function Details(props: Props) {
     );
   }
   const { id, source } = choice;
+  const button = imageButton(scene, choice);
   const group = scene.groupOf(choice);
   const everything = scene.parts(id);
   const parts = everything.filter((p) => scene.isOn(p));
@@ -213,6 +219,7 @@ export function Details(props: Props) {
           )}
         </section>
       )}
+      {button && <Moments {...props} button={button} />}
       {!choice.locked && (choice.fill || (choice.text && everything.length === 0)) && (
         <section>
           <h2 className="hk-label">Background</h2>
@@ -347,5 +354,48 @@ function Value({ setting, onChange }: { setting: Setting; onChange: (value: stri
         if (e.key === 'Escape') setTyped(null);
       }}
     />
+  );
+}
+
+const MOMENTS: { when: Exclude<When, 'always'>; label: string }[] = [
+  { when: 'hovered', label: 'When hovered' },
+  { when: 'clicked', label: 'When clicked' },
+];
+const PREVIEWS = ['Usual', 'Hovered', 'Clicked'];
+const PREVIEW_OF: When[] = ['always', 'hovered', 'clicked'];
+
+/** Pictures an image button swaps to while the pointer's over it or it's held down. */
+function Moments(props: Props & { button: Element }) {
+  const { button, preview, onPreview, onMomentPicture } = props;
+  const swaps = MOMENTS.map((m) => ({ ...m, name: momentPicture(button, m.when) }));
+  return (
+    <section>
+      <h2 className="hk-label">Hover and click</h2>
+      {swaps.map(({ when, label, name }) => (
+        <div className="moment" key={when}>
+          <span>{label}</span>
+          <span className="muted">{name ? fileName(name) : 'Stays the same'}</span>
+          <div className="pair">
+            <Button kind="plate" icon="image" onClick={() => onMomentPicture(button, when, false)}>
+              {name ? 'Change' : 'Choose'}
+            </Button>
+            {name && (
+              <Button kind="plate" onClick={() => onMomentPicture(button, when, true)}>
+                Remove
+              </Button>
+            )}
+          </div>
+        </div>
+      ))}
+      {swaps.some((s) => s.name) && (
+        <Segmented
+          label="Show it"
+          items={PREVIEWS}
+          value={PREVIEWS[PREVIEW_OF.indexOf(preview)]}
+          onChange={(to: string) => onPreview(button.id, PREVIEW_OF[PREVIEWS.indexOf(to)]!)}
+        />
+      )}
+      <p className="hint">This works in menus, where there's a pointer to hover with.</p>
+    </section>
   );
 }

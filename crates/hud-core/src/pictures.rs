@@ -77,7 +77,18 @@ impl Hud {
     fn model(&self, name: &str) -> Option<Picture> {
         let mut parts = name.split('|');
         let path = parts.next()?;
-        let numbers: Vec<f32> = parts.map(|n| n.parse().ok()).collect::<Option<_>>()?;
+        // After the numbers, which part to draw from each group, if any.
+        let mut picks: Vec<(&str, usize)> = Vec::new();
+        let mut numbers: Vec<f32> = Vec::new();
+        for part in parts {
+            match part.strip_prefix("body:") {
+                Some(list) => picks.extend(list.split(',').filter_map(|pick| {
+                    let (group, choice) = pick.split_once('=')?;
+                    Some((group, choice.parse().ok()?))
+                })),
+                None => numbers.push(part.parse().ok()?),
+            }
+        }
         let &[view, tilt, turn, roll, far, left, high, skin, width, height] = &numbers[..] else {
             return None;
         };
@@ -94,11 +105,29 @@ impl Hud {
                 if material.is_on("$additive") {
                     return None;
                 }
+                let mut picture = self.texture(&material, "$basetexture")?;
+                // Some are grey, and coloured in by the material.
+                if let Some(tint) = material.value("$color2").as_deref().and_then(tint_of) {
+                    let by_alpha = material.is_on("$blendtintbybasealpha");
+                    for pixel in &mut picture.pixels {
+                        let amount = if by_alpha {
+                            f32::from(pixel[3]) / 255.0
+                        } else {
+                            1.0
+                        };
+                        for (part, tint) in pixel.iter_mut().zip(tint) {
+                            let tinted = f32::from(*part) * tint;
+                            let mixed = f32::from(*part) + (tinted - f32::from(*part)) * amount;
+                            *part = mixed.clamp(0.0, 255.0) as u8;
+                        }
+                    }
+                }
                 Some(Cover {
-                    picture: self.texture(&material, "$basetexture")?,
+                    picture,
                     clear: material.is_on("$translucent") || material.is_on("$alphatest"),
                     // The game only has a dim light from all sides in menus.
-                    light: if material.kind().contains("unlit") {
+                    // Lit from inside, so as bright as its picture.
+                    light: if material.kind().contains("unlit") || material.is_on("$selfillum") {
                         1.0
                     } else {
                         0.66
@@ -114,6 +143,7 @@ impl Hud {
             angles: [tilt, turn, roll],
             view,
             skin: skin as usize,
+            body: model.body(&picks),
         };
         let side = |length: f32| length.clamp(1.0, 1280.0) as usize;
         Some(model.draw(&covers, &pose, side(width), side(height)))
@@ -202,8 +232,19 @@ pub(crate) fn model_name(panel: &hud_layout::Panel) -> Option<String> {
     let path = tidy("", value("modelname")?)?;
     let path = path.strip_suffix(".mdl")?;
     let number = |key: &str, usual: f32| value(key).map_or(usual, decimal);
-    let view = panel.setting("fov").map_or(54.0, decimal);
+    let mut view = panel.setting("fov").map_or(54.0, decimal);
     let (width, height) = (panel.rect.width, panel.rect.height);
+    // A model drawn as a picture measures its view across its own width,
+    // not across a 4:3 screen as the drawing below does. Measured against a
+    // casual badge in the game.
+    let image = panel
+        .control
+        .as_deref()
+        .is_some_and(|c| c.eq_ignore_ascii_case("CModelImagePanel"));
+    if image && width > 0 {
+        let up = (view.to_radians() / 2.0).tan() * height as f32 / width as f32;
+        view = 2.0 * (up / 0.75).atan().to_degrees();
+    }
     if width <= 0 || height <= 0 || path.contains('|') {
         return None;
     }
@@ -222,7 +263,37 @@ pub(crate) fn model_name(panel: &hud_layout::Panel) -> Option<String> {
         (height as f32 * shrink).round(),
     ];
     let numbers = numbers.map(|n| format!("|{n}")).concat();
-    Some(format!("{MODEL}{path}{numbers}"))
+    // Which part of each group to draw, as the game's code picks them.
+    let picks: Vec<String> = panel
+        .model
+        .iter()
+        .filter_map(|(key, value)| Some(format!("{}={value}", key.strip_prefix("body:")?)))
+        .collect();
+    let picks = if picks.is_empty() {
+        String::new()
+    } else {
+        format!("|body:{}", picks.join(","))
+    };
+    Some(format!("{MODEL}{path}{numbers}{picks}"))
+}
+
+/// A material's tint, as a fraction of full for red, green and blue. Written
+/// as `{255 128 0}` out of 255, or `[1 .5 0]` as fractions.
+fn tint_of(value: &str) -> Option<[f32; 3]> {
+    let value = value.trim();
+    let (inner, most) = if let Some(inner) = value.strip_prefix('{') {
+        (inner.trim_end_matches('}'), 255.0)
+    } else {
+        (value.trim_start_matches('[').trim_end_matches(']'), 1.0)
+    };
+    let numbers: Vec<f32> = inner
+        .split_whitespace()
+        .map(|n| n.parse().ok())
+        .collect::<Option<_>>()?;
+    let &[r, g, b] = &numbers[..] else {
+        return None;
+    };
+    Some([r / most, g / most, b / most])
 }
 
 /// Works out a name that may climb out of its folder, like `../hud/cross`.

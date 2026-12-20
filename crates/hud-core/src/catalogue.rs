@@ -382,6 +382,7 @@ const BLANKS: &[(&str, &str)] = &[
     ("damage", "2150"),
     ("deaths", "7"),
     ("defenses", "1"),
+    ("desc1", "Level: 1"),
     ("descriptionlabel", "Time to beat"),
     ("destruction", "1"),
     ("detailslabel", "Winning capture: You"),

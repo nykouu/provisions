@@ -10,12 +10,27 @@ pub struct Model {
     materials: Vec<Vec<String>>,
     /// For each skin, which look each material number stands for.
     skins: Vec<Vec<usize>>,
+    /// The groups of parts that can be swapped, such as a badge's stars.
+    groups: Vec<Group>,
     meshes: Vec<Mesh>,
+}
+
+/// Parts of a model that take turns: only one of them is drawn.
+#[derive(Clone, Debug)]
+struct Group {
+    name: String,
+    /// What the choice for this group counts for in a body number.
+    base: usize,
+    /// How many there are to choose from.
+    choices: usize,
 }
 
 #[derive(Clone, Debug)]
 struct Mesh {
     material: usize,
+    /// Which group, and which choice in it, this is part of.
+    group: usize,
+    choice: usize,
     triangles: Vec<[Vertex; 3]>,
 }
 
@@ -47,6 +62,9 @@ pub struct Pose {
     pub view: f32,
     /// Which set of materials to use.
     pub skin: usize,
+    /// Which of each group's parts to draw, as one number: see
+    /// [`Model::body`]. 0 draws the first of each.
+    pub body: usize,
 }
 
 /// More than any model in the game has.
@@ -132,62 +150,87 @@ impl Model {
             .collect::<Option<_>>()?;
 
         let mut meshes = Vec::new();
+        let mut groups = Vec::new();
         let parts = mdl.list(232, 236, 0, 16)?;
-        for (part, drawn_part) in parts.into_iter().zip(vtx.list(28, 32, 0, 8)?) {
-            // Each part has some models to pick from, and starts with the
-            // first. The first version of that is the most detailed.
-            let first = mdl.list(part + 4, part + 12, part, 148)?.first().copied();
+        for (group, (part, drawn_part)) in
+            parts.into_iter().zip(vtx.list(28, 32, 0, 8)?).enumerate()
+        {
+            // Each group has some parts to pick from. The first version of
+            // each is the most detailed.
+            let choices = mdl.list(part + 4, part + 12, part, 148)?;
+            groups.push(Group {
+                name: mdl.text(part + mdl.number(part)?).unwrap_or_default(),
+                base: mdl.number(part + 8)?.max(1),
+                choices: choices.len().max(1),
+            });
             let drawn = vtx.list(drawn_part, drawn_part + 4, drawn_part, 8)?;
-            let Some((model, drawn)) = first.zip(drawn.first().copied()) else {
-                continue;
-            };
-            let Some(&drawn) = vtx.list(drawn, drawn + 4, drawn, 12)?.first() else {
-                continue;
-            };
-            let base = mdl.number(model + 84)? / 48;
-            let drawn = vtx.list(drawn, drawn + 4, drawn, 9)?;
-            for (mesh, drawn) in mdl
-                .list(model + 72, model + 76, model, 116)?
-                .into_iter()
-                .zip(drawn)
-            {
-                let offset = base + mdl.number(mesh + 12)?;
-                let mut triangles = Vec::new();
-                for group in vtx.list(drawn, drawn + 4, drawn, 25)? {
-                    let corners = vtx.list(group, group + 4, group, 9)?;
-                    let order = vtx.list(group + 8, group + 12, group, 2)?;
-                    let corner = |i: usize| -> Option<Vertex> {
-                        let corner = *corners.get(vtx.short(*order.get(i)?)?)?;
-                        vertices.get(offset + vtx.short(corner + 4)?).copied()
-                    };
-                    for strip in vtx.list(group + 16, group + 20, group, 27)? {
-                        let (count, from) = (vtx.number(strip)?, vtx.number(strip + 4)?);
-                        let alternates = vtx.0.get(strip + 18)? & 2 != 0;
-                        let (steps, size) = if alternates {
-                            (count.saturating_sub(2), 1)
-                        } else {
-                            (count / 3, 3)
+            for (choice, (model, drawn)) in choices.into_iter().zip(drawn).enumerate() {
+                let Some(&drawn) = vtx.list(drawn, drawn + 4, drawn, 12)?.first() else {
+                    continue;
+                };
+                let base = mdl.number(model + 84)? / 48;
+                let drawn = vtx.list(drawn, drawn + 4, drawn, 9)?;
+                for (mesh, drawn) in mdl
+                    .list(model + 72, model + 76, model, 116)?
+                    .into_iter()
+                    .zip(drawn)
+                {
+                    let offset = base + mdl.number(mesh + 12)?;
+                    let mut triangles = Vec::new();
+                    for group in vtx.list(drawn, drawn + 4, drawn, 25)? {
+                        let corners = vtx.list(group, group + 4, group, 9)?;
+                        let order = vtx.list(group + 8, group + 12, group, 2)?;
+                        let corner = |i: usize| -> Option<Vertex> {
+                            let corner = *corners.get(vtx.short(*order.get(i)?)?)?;
+                            vertices.get(offset + vtx.short(corner + 4)?).copied()
                         };
-                        if steps > MOST {
-                            return None;
-                        }
-                        for i in 0..steps {
-                            let at = from + i * size;
-                            triangles.push([corner(at)?, corner(at + 1)?, corner(at + 2)?]);
+                        for strip in vtx.list(group + 16, group + 20, group, 27)? {
+                            let (count, from) = (vtx.number(strip)?, vtx.number(strip + 4)?);
+                            let alternates = vtx.0.get(strip + 18)? & 2 != 0;
+                            let (steps, size) = if alternates {
+                                (count.saturating_sub(2), 1)
+                            } else {
+                                (count / 3, 3)
+                            };
+                            if steps > MOST {
+                                return None;
+                            }
+                            for i in 0..steps {
+                                let at = from + i * size;
+                                triangles.push([corner(at)?, corner(at + 1)?, corner(at + 2)?]);
+                            }
                         }
                     }
+                    meshes.push(Mesh {
+                        material: mdl.number(mesh)?,
+                        group,
+                        choice,
+                        triangles,
+                    });
                 }
-                meshes.push(Mesh {
-                    material: mdl.number(mesh)?,
-                    triangles,
-                });
             }
         }
         Some(Self {
             materials,
             skins,
+            groups,
             meshes,
         })
+    }
+
+    /// The body number that picks these parts from the groups named, as the
+    /// game works it out. Groups not named keep their first part.
+    pub fn body(&self, picks: &[(&str, usize)]) -> usize {
+        picks
+            .iter()
+            .filter_map(|(name, choice)| {
+                let group = self
+                    .groups
+                    .iter()
+                    .find(|g| g.name.eq_ignore_ascii_case(name))?;
+                Some(group.base * (choice % group.choices))
+            })
+            .sum()
     }
 
     /// For each material, the names to try for it, best first.
@@ -220,6 +263,13 @@ impl Model {
         // See-through parts go last, over what's behind them.
         for clear in [false, true] {
             for mesh in &self.meshes {
+                let picked = self
+                    .groups
+                    .get(mesh.group)
+                    .map_or(0, |g| (pose.body / g.base) % g.choices);
+                if mesh.choice != picked {
+                    continue;
+                }
                 let look = skin
                     .and_then(|skin| skin.get(mesh.material).copied())
                     .unwrap_or(mesh.material);
@@ -607,8 +657,11 @@ mod tests {
         Model {
             materials: vec![vec!["x".to_owned()]],
             skins: vec![vec![0]],
+            groups: Vec::new(),
             meshes: vec![Mesh {
                 material: 0,
+                group: 0,
+                choice: 0,
                 triangles,
             }],
         }
@@ -637,6 +690,7 @@ mod tests {
             angles: [0.0; 3],
             view: 90.0,
             skin: 0,
+            body: 0,
         };
         let drawn = square(false).draw(&covers, &pose, 40, 30);
         let at = |x: usize, y: usize| drawn.pixels[y * 40 + x];

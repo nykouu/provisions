@@ -1,5 +1,5 @@
 // Works out what can be seen, clicked and said about a screen. No drawing.
-import type { Area, Colour, Element, View } from './api';
+import type { Area, Colour, Element, View, When } from './api';
 import type { Anchor } from './kit/kit';
 
 /** What the person has switched on or off, by element id. */
@@ -33,6 +33,17 @@ export class Scene {
 
   parts(id: string): readonly Element[] {
     return this.children.get(id) ?? [];
+  }
+
+  /** What's listed inside it: its parts, then the game's stand-ins in it. */
+  listed(id: string): readonly Element[] {
+    const standIns = this.view.elements.filter((e) => e.sample && e.parent === id && !e.effect_of);
+    return [...this.parts(id), ...standIns];
+  }
+
+  /** Whether it can't be changed at all: the game makes it, or it's a stand-in. */
+  fixed(e: Element): boolean {
+    return e.sample || e.locked;
   }
 
   /** Whether it's switched on, whatever it's inside. */
@@ -152,7 +163,9 @@ export class Scene {
   /** Pairs of the main things that run into each other, by id. */
   bumps(): Map<string, [Element, Element]> {
     const things = this.mainThings()
-      .filter((e) => !this.covers(e) && !this.isArt(e))
+      // What the game puts where it likes, such as a panel that slides over
+      // the menu, is meant to cover things.
+      .filter((e) => !this.covers(e) && !this.isArt(e) && !e.locked)
       .map((e) => [e, this.ink(e)] as const)
       .filter((pair): pair is readonly [Element, Area] => !!pair[1]);
     const found = new Map<string, [Element, Element]>();
@@ -202,6 +215,8 @@ export class Scene {
   pick(x: number, y: number, selected: string | null): Element | null {
     const hits = this.visible()
       .filter((e) => !e.effect_of && !e.sample)
+      // A lone shade that the game puts over everything isn't what's meant.
+      .filter((e) => !(e.locked && !e.parent && this.parts(e.id).length === 0))
       .filter((e) => (e.by_game ? this.onEdge(e, x, y) : e.parent || this.parts(e.id).length === 0) && contains(e.area, x, y))
       // The smallest is the most specific. On a tie, the one drawn last is on top.
       .sort(
@@ -345,3 +360,38 @@ export const percent = ([x, y, w, h]: Area, width: number, height: number): Area
   (w / width) * 100,
   (h / height) * 100,
 ];
+
+/** The image button that something is, or whose picture it is. */
+export function imageButton(scene: Scene, e: Element): Element | undefined {
+  const isButton = (x: Element | undefined) => x?.control?.toLowerCase() === 'ceximagebutton';
+  if (isButton(e)) return e;
+  const parent = e.parent ? scene.byId.get(e.parent) : undefined;
+  return e.raw.toLowerCase() === 'subimage' && isButton(parent) ? parent : undefined;
+}
+
+/** The setting that holds an image button's picture for a moment. */
+export const MOMENT_KEY: Record<When, string> = {
+  always: 'image_default',
+  hovered: 'image_armed',
+  clicked: 'image_selected',
+};
+
+/** The picture an image button swaps to then, if it does. */
+export function momentPicture(button: Element, when: When): string | null {
+  const key = MOMENT_KEY[when];
+  const value = button.settings.find((s) => s.key.toLowerCase() === key)?.value.trim();
+  return value || null;
+}
+
+/** The screen as it looks while an image button is hovered or clicked. */
+export function withMoment(view: View, buttonId: string, when: When): View {
+  const button = view.elements.find((e) => e.id === buttonId);
+  const name = button && momentPicture(button, when);
+  if (!name) return view;
+  const shows = (e: Element) =>
+    e.picture && ((e.parent === buttonId && e.raw.toLowerCase() === 'subimage') || e.id === buttonId);
+  return {
+    ...view,
+    elements: view.elements.map((e) => (shows(e) ? { ...e, picture: { ...e.picture!, name } } : e)),
+  };
+}

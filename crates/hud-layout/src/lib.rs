@@ -20,4 +20,6 @@ pub mod merge;
 mod scene;
 pub mod units;
 
-pub use scene::{Block, Corner, Panel, PanelId, Pinned, Rect, Repeat, Scene, Screen, Setting};
+pub use scene::{
+    Block, Corner, Given, Panel, PanelId, Pinned, Rect, Repeat, Scene, Screen, Setting,
+};

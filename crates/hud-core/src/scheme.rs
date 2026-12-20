@@ -50,6 +50,8 @@ pub(crate) struct Border {
     pub(crate) round: bool,
     /// A picture whose corners don't stretch.
     pub(crate) picture: Option<String>,
+    /// The colour the picture is tinted, if it is.
+    pub(crate) tint: Option<String>,
     /// Width and height of a corner in the picture, then on screen in units.
     pub(crate) corners: [i32; 4],
     /// Lines a pixel thick, from the outside in: left, right, top, bottom.
@@ -99,6 +101,7 @@ impl Scheme {
             let found = Border {
                 round: number("backgroundtype") == 2,
                 picture: border.value("image").map(str::to_owned),
+                tint: border.value("color").map(str::to_owned),
                 lines: ["Left", "Right", "Top", "Bottom"].map(|side| {
                     let lines = border.get(side).map_or(&[][..], Entry::entries);
                     let colour = |line: &Entry| line.value("color").map(str::to_owned);

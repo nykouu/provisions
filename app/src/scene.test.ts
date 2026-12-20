@@ -149,3 +149,29 @@ it('grows away from the side it sticks to', () => {
   expect(grow([450, 0, 100, 50], 2, 'top centre')).toEqual([400, 0, 200, 100]);
   expect(grow([0, 0, 100, 50], 2, 'top left')).toEqual([0, 0, 200, 100]);
 });
+
+describe('what can’t be changed', () => {
+  const view = {
+    main: ['menu', 'shade'],
+    elements: [
+      element('menu', null, [0, 0, 400, 300]),
+      element('row', 'menu', [10, 10, 100, 20]),
+      element('row~box', 'row', [10, 10, 10, 10], { sample: true, locked: true }),
+      element('shade', null, [0, 0, 1000, 500], { locked: true, fill: [0, 0, 0, 173] }),
+    ],
+    backdrop: null,
+  } as unknown as ConstructorParameters<typeof Scene>[0];
+  const scene = new Scene(view, 1000, 500);
+
+  it('lists the game’s stand-ins, locked, but keeps them out of clicks', () => {
+    expect(scene.listed('row').map((e) => e.id)).toEqual(['row~box']);
+    expect(scene.parts('row')).toHaveLength(0);
+    expect(scene.fixed(scene.byId.get('row~box')!)).toBe(true);
+    expect(scene.fixed(scene.byId.get('row')!)).toBe(false);
+  });
+
+  it('clicks through a shade that the game puts over everything', () => {
+    expect(scene.pick(900, 450, null)).toBeNull();
+    expect(scene.pick(20, 15, null)?.id).toBe('menu');
+  });
+});

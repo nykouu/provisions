@@ -37,6 +37,12 @@ pub enum Kind {
     RoundEnd,
     /// The main menu with the list of ways to play open.
     FindGame,
+    /// The main menu with the casual queue open.
+    CasualQueue,
+    /// The main menu with the competitive queue open.
+    CompetitiveQueue,
+    /// The main menu with Mann vs. Machine open.
+    MvmQueue,
     /// Picking a class to change its items.
     Items,
     /// What one class has on.
@@ -89,7 +95,7 @@ pub enum Kind {
 
 impl Kind {
     /// Every screen, and what to call it.
-    pub const ALL: [(Self, &'static str); 34] = [
+    pub const ALL: [(Self, &'static str); 37] = [
         (Self::MainHud, "In-game"),
         (Self::MainMenu, "Main menu"),
         (Self::Scoreboard, "Scoreboard"),
@@ -100,6 +106,9 @@ impl Kind {
         (Self::FreezeCam, "After dying"),
         (Self::RoundEnd, "Round results"),
         (Self::FindGame, "Find a game"),
+        (Self::CasualQueue, "Casual queue"),
+        (Self::CompetitiveQueue, "Competitive queue"),
+        (Self::MvmQueue, "Mann vs. Machine queue"),
         (Self::Items, "Items"),
         (Self::Loadout, "Loadout"),
         (Self::Backpack, "Backpack"),
@@ -128,12 +137,24 @@ impl Kind {
 
     /// Whether it's the main menu, with or without something open over it.
     pub(crate) fn is_menu(self) -> bool {
-        matches!(self, Self::MainMenu | Self::FindGame)
+        matches!(
+            self,
+            Self::MainMenu
+                | Self::FindGame
+                | Self::CasualQueue
+                | Self::CompetitiveQueue
+                | Self::MvmQueue
+        )
     }
 
     fn page(self) -> Option<&'static game::Page> {
         Some(match self {
-            Self::MainHud | Self::MainMenu | Self::FindGame => return None,
+            Self::MainHud
+            | Self::MainMenu
+            | Self::FindGame
+            | Self::CasualQueue
+            | Self::CompetitiveQueue
+            | Self::MvmQueue => return None,
             Self::Scoreboard => &game::SCOREBOARD,
             Self::ClassSelect => &game::CLASS_SELECT,
             Self::TeamSelect => &game::TEAM_SELECT,
@@ -350,6 +371,11 @@ pub(crate) fn scene(files: &dyn Files, request: Request) -> Result<Scene, NotFou
         Some(page) => page.build(files, screen, &options),
         None if request.kind == Kind::MainMenu => game::main_menu(files, screen, &options),
         None if request.kind == Kind::FindGame => game::find_game(files, screen, &options),
+        None if request.kind == Kind::CasualQueue => game::casual_queue(files, screen, &options),
+        None if request.kind == Kind::CompetitiveQueue => {
+            game::competitive_queue(files, screen, &options)
+        }
+        None if request.kind == Kind::MvmQueue => game::mvm_queue(files, screen, &options),
         None => game::main_hud_with(
             files,
             screen,
@@ -662,6 +688,26 @@ impl<'a> Builder<'a> {
             })
             .collect();
         for root in roots {
+            let panel = self.scene.panel(root);
+            // Something the game's code puts over the menu by itself, such
+            // as the shade behind a queue. It's shown, but it can't be changed.
+            if panel.blocks.is_empty() && panel.given.fill.is_some() {
+                self.view.main.push(self.ids[&root].clone());
+                self.add(
+                    root,
+                    Look {
+                        name: catalogue::humanise(&panel.name),
+                        note: "Made by the game",
+                        sample: "",
+                        words: None,
+                        picture: "",
+                        parent: None,
+                        shown: panel.visible,
+                        by_game: false,
+                    },
+                );
+                continue;
+            }
             self.tree(root);
         }
     }
@@ -932,6 +978,32 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Fills in the blanks that the game's code gives values to, on this
+    /// panel or one it's inside.
+    fn given_blanks(&self, panel: &Panel, words: &str) -> String {
+        let mut words = words.to_owned();
+        let mut at = Some(panel);
+        while let Some(panel) = at {
+            for (name, value) in &panel.given.blanks {
+                let blank = format!("%{name}%");
+                let Some(start) = words.to_ascii_lowercase().find(&blank.to_ascii_lowercase())
+                else {
+                    continue;
+                };
+                let value = match value.strip_prefix('#') {
+                    Some(token) => self
+                        .hud
+                        .words(token)
+                        .map_or_else(|| catalogue::humanise(token), str::to_owned),
+                    None => value.clone(),
+                };
+                words.replace_range(start..start + blank.len(), &value);
+            }
+            at = panel.parent.map(|id| self.scene.panel(id));
+        }
+        words
+    }
+
     fn text(&self, panel: &Panel, sample: &str, words: Option<&str>) -> Option<Text> {
         // The plain item meter's label comes from the game's code, by what
         // the player is holding.
@@ -943,7 +1015,10 @@ impl<'a> Builder<'a> {
                 Class::Sniper => "#TF_Jar",
                 _ => "#TF_Ball",
             });
-        let label = words.or(meter).or_else(|| panel.setting("labelText"));
+        let label = words
+            .or(meter)
+            .or(panel.given.words.as_deref())
+            .or_else(|| panel.setting("labelText"));
         let usual = catalogue::SAMPLES
             .iter()
             .find(|(raw, _)| panel.name.eq_ignore_ascii_case(raw))
@@ -961,17 +1036,35 @@ impl<'a> Builder<'a> {
                 None => label.to_owned(),
             }
         };
+        let words = self.given_blanks(panel, &words);
         let words =
             catalogue::fill_blanks(&words, &self.moment).filter(|w| !w.trim().is_empty())?;
         let words = without_marks(&words);
         let scheme = self.hud.scheme();
         let font = scheme.font(
-            panel.setting("font").unwrap_or("Default"),
+            panel
+                .given
+                .font
+                .as_deref()
+                .or_else(|| panel.setting("font"))
+                .unwrap_or("Default"),
             self.screen.height,
         )?;
-        let colour = ["fgcolor_override", "defaultFgColor_override", "fgcolor"]
+        let colour = panel
+            .given
+            .colour
             .iter()
-            .filter_map(|key| panel.setting(key))
+            .map(String::as_str)
+            .chain(
+                // A button's words are in the colour for how it is now.
+                if is_button(panel) {
+                    &["defaultFgColor_override"][..]
+                } else {
+                    &["fgcolor_override", "defaultFgColor_override", "fgcolor"][..]
+                }
+                .iter()
+                .filter_map(|key| panel.setting(key)),
+            )
             .find_map(|value| scheme.colour(value))
             .or_else(|| {
                 let usual = if is_button(panel) {
@@ -982,11 +1075,39 @@ impl<'a> Builder<'a> {
                 scheme.colour(usual)
             })
             .unwrap_or([255; 4]);
-        let inset = panel.setting("textinsetx").map_or(0, units::whole);
-        let align = panel
+        let mut inset = panel
+            .given
+            .inset
+            .unwrap_or_else(|| panel.setting("textinsetx").map_or(0, units::whole));
+        let mut align = panel
             .setting("textAlignment")
             .unwrap_or("west")
             .to_ascii_lowercase();
+        // A check button always puts its box on the left and its words just
+        // after it, whatever its file says.
+        let check = panel.control.as_deref().is_some_and(|c| {
+            c.eq_ignore_ascii_case("CheckButton") || c.eq_ignore_ascii_case("CExCheckButton")
+        });
+        // A list to choose from shows its choice from the left, like a box
+        // to type in.
+        if is_control(panel, "ComboBox") {
+            align = "west".to_owned();
+            inset = inset.max(Scale::new(self.screen.height).to_pixels(2));
+        }
+        if check {
+            align = "west".to_owned();
+            // The box is drawn with the Marlett font. The gap after it was
+            // measured in the game.
+            let small = panel
+                .setting("smallcheckimage")
+                .is_some_and(|v| units::whole(v) != 0);
+            let box_font = if small { "MarlettSmall" } else { "Marlett" };
+            let box_size = scheme
+                .font(box_font, self.screen.height)
+                .map_or(0, |f| f.pixels);
+            let gap = Scale::new(self.screen.height).to_pixels(8);
+            inset = box_size + gap;
+        }
         Some(Text {
             effects: font.effects,
             words,
@@ -994,10 +1115,11 @@ impl<'a> Builder<'a> {
             pixels: font.pixels,
             weight: font.weight,
             colour,
-            inset: if panel
-                .setting("use_proportional_insets")
-                .map_or(0, units::whole)
-                > 0
+            inset: if !check
+                && panel
+                    .setting("use_proportional_insets")
+                    .map_or(0, units::whole)
+                    > 0
             {
                 Scale::new(self.screen.height).to_pixels(inset)
             } else {
@@ -1041,8 +1163,18 @@ impl<'a> Builder<'a> {
             .setting("icon")
             .filter(|_| is_control(panel, "CIconPanel"))
             .map(|icon| format!("icon:{icon}"));
+        // An image button's usual picture takes over from its own.
+        let usual = Some(panel)
+            .filter(|panel| panel.name.eq_ignore_ascii_case("SubImage"))
+            .and_then(|panel| panel.parent)
+            .map(|id| self.scene.panel(id))
+            .filter(|button| is_control(button, "CExImageButton"))
+            .and_then(|button| button.setting("image_default"))
+            .filter(|name| !name.trim().is_empty());
         let name = Some(chosen)
             .filter(|name| !name.is_empty())
+            .or(panel.given.picture.as_deref())
+            .or(usual)
             .or(icon.as_deref())
             .or_else(|| panel.setting(self.team_picture(panel)))
             .or_else(|| panel.setting("image"))?
@@ -1106,9 +1238,14 @@ impl<'a> Builder<'a> {
             scale.to_pixels(drawn_width),
             scale.to_pixels(drawn_height),
         ];
+        let tint = border
+            .tint
+            .as_deref()
+            .and_then(|name| self.hud.scheme().colour(name))
+            .filter(|&c| c != [255; 4]);
         Some(Shown {
             name: border.picture.clone()?,
-            tint: None,
+            tint,
             stretched: true,
             tiled: false,
             corners: Some(corners).filter(|c| c.iter().all(|&n| n > 0)),
@@ -1120,9 +1257,16 @@ impl<'a> Builder<'a> {
 
     fn named_border(&self, panel: &Panel) -> Option<&Border> {
         let scheme = self.hud.scheme();
-        ["border_default", "border_override", "border"]
+        panel
+            .given
+            .border
             .iter()
-            .filter_map(|key| panel.setting(key))
+            .map(String::as_str)
+            .chain(
+                ["border_default", "border_override", "border"]
+                    .iter()
+                    .filter_map(|key| panel.setting(key)),
+            )
             .find_map(|name| scheme.border(name))
             .or_else(|| {
                 // Item slots that paint a border get the empty slot's from
@@ -1137,7 +1281,14 @@ impl<'a> Builder<'a> {
     }
 
     fn lines(&self, panel: &Panel) -> [Vec<Colour>; 4] {
-        self.border_lines(self.named_border(panel))
+        // A list to choose from always has the scheme's border, unless its
+        // file names another.
+        let usual = || {
+            is_control(panel, "ComboBox")
+                .then(|| self.hud.scheme().border("ComboBoxBorder"))
+                .flatten()
+        };
+        self.border_lines(self.named_border(panel).or_else(usual))
     }
 
     fn border_lines(&self, border: Option<&Border>) -> [Vec<Colour>; 4] {
@@ -1218,18 +1369,22 @@ impl<'a> Builder<'a> {
         let paints = panel
             .setting("paintbackground")
             .is_none_or(|v| units::whole(v) != 0);
-        let colour = if let Some(fill) = panel.setting("fillcolor") {
+        let colour = if let Some(fill) = panel.given.fill {
+            Some(fill)
+        } else if let Some(fill) = panel.setting("fillcolor") {
             scheme.colour(fill)
         } else if !paints {
             None
-        } else if let Some(fill) = panel.setting("bgcolor_override") {
-            scheme.colour(fill)
         } else if is_button(panel) {
-            // Buttons have a plate unless they say otherwise.
+            // Buttons have a plate unless they say otherwise. They paint it
+            // in the colour for how they are now, whatever their plain
+            // background colour says.
             panel
                 .setting("defaultBgColor_override")
                 .and_then(|name| scheme.colour(name))
                 .or_else(|| scheme.colour("Button.BgColor"))
+        } else if let Some(fill) = panel.setting("bgcolor_override") {
+            scheme.colour(fill)
         } else {
             None
         };
@@ -1309,6 +1464,7 @@ impl<'a> Builder<'a> {
         self.view.elements.sort_by_key(|e| place[e.id.as_str()]);
         // Stand-ins go on top of what they're beside.
         self.repeats();
+        self.check_boxes();
         self.kill_feed();
         self.control_points();
         self.chat();
@@ -1359,21 +1515,98 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// The box at the start of each check button, which the game draws.
+    fn check_boxes(&mut self) {
+        let scheme = self.hud.scheme();
+        let colour = |name: &str, usual: Colour| scheme.colour(name).unwrap_or(usual);
+        let fill = colour("CheckButton.BgColor", [62, 70, 55, 255]);
+        let (light, dark) = (
+            colour("CheckButton.Border1", [20, 20, 20, 255]),
+            colour("CheckButton.Border2", [90, 90, 90, 255]),
+        );
+        let found: HashMap<&str, &Element> = self
+            .view
+            .elements
+            .iter()
+            .map(|e| (e.id.as_str(), e))
+            .collect();
+        let mut boxes = Vec::new();
+        for (id, panel) in self.scene.panels() {
+            let check = ["CheckButton", "CExCheckButton"]
+                .iter()
+                .any(|kind| is_control(panel, kind));
+            if !check {
+                continue;
+            }
+            let Some(&e) = self.ids.get(&id).and_then(|id| found.get(id.as_str())) else {
+                continue;
+            };
+            if !e.shown {
+                continue;
+            }
+            let small = panel
+                .setting("smallcheckimage")
+                .is_some_and(|v| units::whole(v) != 0);
+            let font = if small { "MarlettSmall" } else { "Marlett" };
+            let Some(size) = scheme
+                .font(font, self.screen.height)
+                .map(|f| f.pixels * 5 / 6)
+            else {
+                continue;
+            };
+            let [x, y, _, h] = e.area;
+            let inset = Scale::new(self.screen.height).to_pixels(2);
+            let mut square = sample_element(
+                format!("{}~box", e.id),
+                &e.id,
+                "The box to tick",
+                "CheckImage",
+                [x + inset, y + (h - size) / 2, size, size],
+                true,
+            );
+            square.fill = Some(fill).filter(|c| c[3] > 0);
+            // The box's edge is drawn as letters, so it's thicker on bigger
+            // screens.
+            let thick = (size / 16).max(1) as usize;
+            square.lines = [
+                vec![light; thick],
+                vec![dark; thick],
+                vec![light; thick],
+                vec![dark; thick],
+            ];
+            boxes.push(square);
+        }
+        self.view.elements.extend(boxes);
+    }
+
     /// Puts sample items in slots, as the game would show someone's items.
     fn fill_slots(&mut self, of: PanelId, slots: &[Slot]) {
         let panel = self.scene.panel(of);
         let scale = Scale::new(self.screen.height);
         let number = |key: &str| panel.setting(key).map(|v| scale.to_pixels(units::whole(v)));
         let scheme = self.hud.scheme();
-        let filled = scheme.border("BackpackItemBorder_Unique");
-        let border = filled.and_then(|b| self.border_shown(b));
-        let lines = self.border_lines(filled);
-        // Most of a backpack is full; the rest shows empty slots.
-        let full = if slots.len() > 20 {
-            slots.len() * 3 / 5
+        // Each item's quality picks the colour round it.
+        // A backpack is full of all sorts. Elsewhere, such as a loadout, the
+        // items are plain ones.
+        let backpack = slots.len() > 20;
+        let names: &[&str] = if backpack {
+            &samples::QUALITIES
         } else {
-            slots.len()
+            &["Unique"]
         };
+        let qualities: Vec<(Option<Shown>, [Vec<Colour>; 4])> = names
+            .iter()
+            .map(|name| {
+                let border = scheme.border(&format!("BackpackItemBorder_{name}"));
+                (
+                    border.and_then(|b| self.border_shown(b)),
+                    self.border_lines(border),
+                )
+            })
+            .collect();
+        let font = scheme
+            .font("ItemFontAttribSmall", self.screen.height)
+            .or_else(|| scheme.font("Default", self.screen.height));
         let mut items = Vec::new();
         // With stand-ins in them, slots are drawn like any other panel, so
         // they go in front of what they're on.
@@ -1382,13 +1615,14 @@ impl<'a> Builder<'a> {
                 slot.by_game = false;
             }
         }
-        for (i, (id, _, _)) in slots.iter().enumerate().take(full) {
+        for (i, (id, _, _)) in slots.iter().enumerate() {
             let Some(slot) = self.view.elements.iter_mut().find(|e| &e.id == id) else {
                 continue;
             };
-            if filled.is_some() {
-                slot.border.clone_from(&border);
-                slot.lines.clone_from(&lines);
+            let (border, lines) = &qualities[(i / 3) % qualities.len()];
+            if border.is_some() || lines.iter().any(|side| !side.is_empty()) {
+                slot.border.clone_from(border);
+                slot.lines.clone_from(lines);
             }
             let [x, y, w, h] = slot.area;
             let (left, top) = (
@@ -1425,7 +1659,38 @@ impl<'a> Builder<'a> {
                 crop: None,
             });
             stand_in(&mut picture);
+            // Some of them are what someone has on.
+            let equipped = (backpack && (i % 7 == 0 || i % 5 == 2)).then(|| {
+                let font = font.as_ref()?;
+                let tall = font.pixels;
+                let inset = scale.to_pixels(2);
+                let mut label = sample_element(
+                    format!("{id}~equipped"),
+                    id,
+                    "Equipped",
+                    "equippedlabel",
+                    [x, y + h - tall - inset, w - inset, tall],
+                    slot.shown,
+                );
+                label.text = Some(Text {
+                    words: self
+                        .hud
+                        .words("ItemPanelEquipped")
+                        .unwrap_or("Equipped")
+                        .to_owned(),
+                    family: font.family.to_owned(),
+                    pixels: font.pixels,
+                    weight: font.weight,
+                    colour: [200, 80, 60, 255],
+                    inset,
+                    across: 2,
+                    effects: font.effects,
+                    down: 1,
+                });
+                Some(label)
+            });
             items.push(picture);
+            items.extend(equipped.flatten());
         }
         self.view.elements.extend(items);
     }
@@ -1896,12 +2161,14 @@ pub(crate) fn can_turn(panel: &Panel) -> bool {
         .any(|kind| is_control(panel, kind))
 }
 
-/// Clockwise quarter turns, from what the files say. They count 1 for
-/// clockwise, 2 for the other way, and 3 for upside down.
+/// Clockwise quarter turns, from what the files say. The game calls 1
+/// clockwise and 2 the other way, but on screen they come out the other way
+/// round: a fade turned with 1 at the right edge of the queue panels is
+/// darkest at that edge. 3 is upside down.
 pub(crate) fn quarter_turns(value: Option<&str>) -> u8 {
     match value.map_or(0, units::whole) {
-        1 => 1,
-        2 => 3,
+        1 => 3,
+        2 => 1,
         3 => 2,
         _ => 0,
     }
@@ -1909,7 +2176,9 @@ pub(crate) fn quarter_turns(value: Option<&str>) -> u8 {
 
 /// Whether it shows a 3D model that the HUD picks.
 pub(crate) fn is_model(panel: &Panel) -> bool {
-    is_control(panel, "CModelPanel") || is_control(panel, "CBaseModelPanel")
+    ["CModelPanel", "CBaseModelPanel", "CModelImagePanel"]
+        .iter()
+        .any(|kind| is_control(panel, kind))
 }
 
 fn is_control(panel: &Panel, kind: &str) -> bool {

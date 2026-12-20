@@ -141,11 +141,19 @@ impl Canvas<'_> {
             shown.corners.unwrap_or_default();
         let [left, top, right, bottom] = overlap(area, clip);
         let tint = shown.tint.unwrap_or([255; 4]);
+        // A picture turned a quarter of the way round is as wide as it was
+        // tall.
+        let turns = shown.turns % 4;
+        let (across, down) = if turns % 2 == 1 {
+            (picture.height, picture.width)
+        } else {
+            (picture.width, picture.height)
+        };
         for y in top..bottom {
             let v = place(
                 y - area[1],
                 height,
-                picture.height as i32,
+                down as i32,
                 (corner_height, drawn_height),
                 shown.stretched,
             );
@@ -153,16 +161,24 @@ impl Canvas<'_> {
                 let u = place(
                     x - area[0],
                     width,
-                    picture.width as i32,
+                    across as i32,
                     (corner_width, drawn_width),
                     shown.stretched,
                 );
                 let (u, v) = if shown.tiled {
-                    (u % picture.width, v % picture.height)
+                    (u % across, v % down)
                 } else {
                     (u, v)
                 };
-                if u < picture.width && v < picture.height {
+                if u < across && v < down {
+                    let (w, h) = (picture.width, picture.height);
+                    // Back to where that point was before the turn.
+                    let (u, v) = match turns {
+                        1 => (v, h - 1 - u),
+                        2 => (w - 1 - u, h - 1 - v),
+                        3 => (w - 1 - v, u),
+                        _ => (u, v),
+                    };
                     let pixel = picture.pixels[v * picture.width + u];
                     let mixed = std::array::from_fn(|i| {
                         (u16::from(pixel[i]) * u16::from(tint[i]) / 255) as u8

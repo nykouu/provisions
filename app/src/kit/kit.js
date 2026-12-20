@@ -60,7 +60,9 @@ function Swatches(p) {
 function ElementRow(p) {
   var v = useVal(p.visible, p.defaultVisible !== false, p.onVisible);
   return h('div', { className: cx('hk-row', p.selected && 'on', !v[0] && 'off') }, h('button', { type: 'button', 'aria-pressed': !!p.selected, onClick: p.onSelect }, p.name, p.note && h('small', null, p.note)),
-    h('button', { type: 'button', 'aria-label': (v[0] ? 'Hide ' : 'Show ') + p.name, onClick: function () { v[1](!v[0]); } }, h(Icon, { name: v[0] ? 'show' : 'hide', size: 18 })));
+    p.locked
+      ? h('span', { className: 'lock', title: p.lockNote || 'Can’t be changed', role: 'img', 'aria-label': p.lockNote || 'Can’t be changed' }, h(Icon, { name: 'lock', size: 16 }))
+      : h('button', { type: 'button', 'aria-label': (v[0] ? 'Hide ' : 'Show ') + p.name, onClick: function () { v[1](!v[0]); } }, h(Icon, { name: v[0] ? 'show' : 'hide', size: 18 })));
 }
 function ImageSlot(p) {
   return h('button', { type: 'button', className: cx('hk-slot', p.add && 'add'), 'aria-pressed': p.add ? undefined : !!p.selected, onClick: p.onClick }, h('span', { className: 'pic' }, p.src ? h('img', { src: p.src, alt: '', style: { maxWidth: 92, maxHeight: 60 } }) : p.children || h(Icon, { name: p.add ? 'plus' : 'image', size: 26 })), h('span', { className: 'nm' }, p.name), p.tag && h('span', { className: 'tag' }, p.tag));

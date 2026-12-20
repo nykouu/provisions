@@ -10,6 +10,9 @@ export type Kind =
   | 'main-hud'
   | 'main-menu'
   | 'find-game'
+  | 'casual-queue'
+  | 'competitive-queue'
+  | 'mvm-queue'
   | 'scoreboard'
   | 'class-select'
   | 'team-select'
@@ -62,6 +65,9 @@ export interface Source {
   line: number;
   owner: Owner;
 }
+
+/** When an image button shows a picture: most of the time, while the pointer's over it, or while it's clicked. */
+export type When = 'always' | 'hovered' | 'clicked';
 
 export interface Setting {
   key: string;
@@ -195,7 +201,7 @@ export type Change =
   | { do: 'colour'; id: string; part: 'letters' | 'background' | 'picture'; colour: Colour }
   | { do: 'set'; id: string; key: string; value: string }
   | { do: 'reset'; id: string }
-  | { do: 'picture'; id: string; name: string }
+  | { do: 'picture'; id: string; name: string; when?: When }
   | { do: 'add'; id: string; area: Area; words: string; shape?: ShapeKind }
   | { do: 'stack'; id: string; front: boolean }
   | { do: 'rotate'; id: string; degrees: number }

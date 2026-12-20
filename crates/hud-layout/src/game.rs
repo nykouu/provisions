@@ -165,12 +165,187 @@ fn make(scene: &mut Scene, files: &dyn Files, options: &Options, made: &[Made]) 
         let panel = scene
             .child(parent, name)
             .unwrap_or_else(|| scene.add_panel(parent, name));
+        if let Some(page) = sheet_page(scene, files, options, parent) {
+            scene.hold(panel, page);
+            sheet_tabs(scene, files, options, parent);
+        }
         // The game carries on without a file, so one bad panel shouldn't hide
         // the rest.
         if let Ok(layout) = merge::load(files, file, options) {
             scene.apply(panel, layout);
         }
     }
+}
+
+/// Where a window with tabs puts each of its pages, if this is one. The
+/// window's tab strip is its "Sheet", which says how tall the tabs are. Each
+/// page fills the window under its title and tabs, wherever its own file says
+/// it goes.
+fn sheet_page(
+    scene: &Scene,
+    files: &dyn Files,
+    options: &Options,
+    window: PanelId,
+) -> Option<Rect> {
+    let sheet = scene.panel(scene.child(window, "Sheet")?);
+    let number = |key: &str| sheet.setting(key).map_or(0, units::whole);
+    let tabs = number("tabheight");
+    if tabs == 0 {
+        return None;
+    }
+    let scale = scene.scale();
+    let frame = scene.panel(window);
+    let setting = |key: &str| frame.setting(key);
+    let area = frame.rect;
+    // The window's title bar takes the top, unless it's turned off. Its
+    // writing is never scaled with the screen.
+    let title = if setting("settitlebarvisible").map_or(1, units::whole) == 0 {
+        0
+    } else {
+        const INSET: i32 = 5;
+        const BORDER: i32 = 7;
+        let inset = INSET + setting("titletextinsetY").map_or(0, units::whole);
+        let writing = setting("title_font")
+            .and_then(|font| font_tall(files, options, font))
+            .unwrap_or(0);
+        scale.to_pixels(inset) + writing + scale.to_pixels(BORDER) + scale.to_pixels(1)
+    };
+    // The sides are kept clear by a few plain pixels, also never scaled.
+    let side = setting("clientinsetx_override").map_or(5, units::whole);
+    let top = title + scale.to_pixels(tabs) + scale.to_pixels(number("yoffset"));
+    Some(Rect {
+        x: side,
+        y: top,
+        width: area.width - 2 * side,
+        height: area.height - title - scale.to_pixels(tabs),
+    })
+}
+
+/// The items screen's heading. Away from a match there's nothing to say about
+/// changes waiting for the next life, so its note is hidden and the heading
+/// goes where the screen's file says it goes then.
+fn loadout_labels(scene: &mut Scene) {
+    let pages: Vec<PanelId> = scene
+        .panels()
+        .filter(|(_, p)| p.setting("selectlabely_default").is_some())
+        .map(|(id, _)| id)
+        .collect();
+    let scale = scene.scale();
+    for page in pages {
+        let y = scene
+            .panel(page)
+            .setting("selectlabely_default")
+            .map_or(0, units::whole);
+        if let Some(label) = scene.child(page, "SelectLabel") {
+            scene.fix(label, 0, scale.to_pixels(y));
+        }
+        if let Some(note) = scene.child(page, "LoadoutChangesLabel") {
+            scene.panel_mut(note).visible = false;
+        }
+    }
+}
+
+/// The names on each window's tabs, as the game's code gives them.
+const TABS: &[(&str, &[&str])] = &[
+    ("character_info", &["#Loadout", "#Stats"]),
+    (
+        "store_panel",
+        &[
+            "#Store_Home",
+            "#Store_Items",
+            "#Store_Bundles",
+            "#Store_Maps",
+        ],
+    ),
+];
+
+/// Puts a window's tab strip under its title, and the tabs along its top,
+/// with the first one open.
+fn sheet_tabs(scene: &mut Scene, files: &dyn Files, options: &Options, window: PanelId) {
+    let Some(sheet) = scene.child(window, "Sheet") else {
+        return;
+    };
+    if scene.child(sheet, "Tab1").is_some() {
+        return;
+    }
+    let Some(page) = sheet_page(scene, files, options, window) else {
+        return;
+    };
+    let scale = scene.scale();
+    let number = |key: &str| scene.panel(sheet).setting(key).map_or(0, units::whole);
+    let [tabs, offset, indent, delta] =
+        ["tabheight", "yoffset", "tabxindent", "tabxdelta"].map(|key| scale.to_pixels(number(key)));
+    // The strip starts under the title, where the pages' tabs start.
+    let top = page.y - tabs - offset;
+    scene.fix(sheet, page.x, top);
+    scene.resize(sheet, page.width, page.height + tabs);
+    let name = scene.panel(window).name.clone();
+    let Some(&(_, titles)) = TABS.iter().find(|(n, _)| name.eq_ignore_ascii_case(n)) else {
+        return;
+    };
+    let style = scene.inner_block(sheet, "tabskv").cloned();
+    let value = |key: &str| style.as_ref().and_then(|s| s.value(key)).map(str::to_owned);
+    let font = value("font");
+    // The writing on a tab isn't scaled with the screen.
+    let inset = value("textinsetx").map_or(0, |v| units::whole(&v));
+    let letters = font
+        .as_deref()
+        .and_then(|font| font_tall(files, options, font))
+        .map_or(30, |tall| scale.to_pixels(tall));
+    let mut x = indent;
+    for (i, title) in titles.iter().enumerate() {
+        let open = i == 0;
+        let words = title
+            .strip_prefix('#')
+            .map_or(title.len(), |token| token.len().min(8));
+        // Each tab is as wide as its name, with room either side. The
+        // name's width is guessed from the font's height.
+        let width = (words as f32 * letters as f32 * 0.62) as i32 + inset * 4;
+        let tab = scene.add_panel(sheet, &format!("Tab{}", i + 1));
+        let (y, height) = if open {
+            (2 + offset, tabs - 1)
+        } else {
+            (4 + offset, tabs - 3)
+        };
+        scene.hold(
+            tab,
+            Rect {
+                x,
+                y,
+                width,
+                height,
+            },
+        );
+        let panel = scene.panel_mut(tab);
+        panel.control = Some("PageTab".to_owned());
+        panel.given.words = Some((*title).to_owned());
+        panel.given.font.clone_from(&font);
+        panel.given.inset = Some(inset);
+        panel.given.colour = value(if open {
+            "selectedcolor"
+        } else {
+            "unselectedcolor"
+        });
+        panel.given.border = value(if open {
+            "activeborder_override"
+        } else {
+            "normalborder_override"
+        });
+        x += width + 1 + delta;
+    }
+}
+
+/// How tall the scheme makes a font, in pixels, when it isn't scaled with the
+/// screen.
+fn font_tall(files: &dyn Files, options: &Options, font: &str) -> Option<i32> {
+    let scheme = merge::load(files, "resource/clientscheme.res", options).ok()?;
+    let fonts = scheme
+        .entries
+        .iter()
+        .find(|e| e.key.eq_ignore_ascii_case("Fonts"))?;
+    let font = fonts.get(font)?;
+    let first = font.entries().first()?;
+    first.value("tall").map(units::whole)
 }
 
 /// Parts of the main HUD that only flash up when something happens, or that
@@ -322,7 +497,7 @@ pub struct Page {
 }
 
 /// The ways the game lays out slots for items.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Grid {
     /// A page of the backpack: ten across and five down.
     Backpack,
@@ -936,6 +1111,7 @@ impl Page {
         });
         scene.apply(host, layout);
         make(&mut scene, files, options, self.inside);
+        loadout_labels(&mut scene);
         for path in self.opened {
             if let Some(panel) = scene.find(path) {
                 scene.show(panel);
@@ -952,6 +1128,9 @@ impl Page {
         if let Some((path, grid)) = self.grid {
             if let Some(host) = scene.find(path) {
                 lay_out(&mut scene, host, grid);
+                if grid == Grid::Backpack {
+                    backpack_parts(&mut scene, host);
+                }
             }
         }
         // The game makes one of these for each player, in two rows.
@@ -964,6 +1143,71 @@ impl Page {
             scene.show(card);
         }
         Ok(scene)
+    }
+}
+
+/// How many pages of items the made-up backpack has.
+const BACKPACK_PAGES: i32 = 36;
+
+/// What the backpack's code fills in: its title and page number, the choices
+/// shown in its two lists, and a button for each page.
+fn backpack_parts(scene: &mut Scene, host: PanelId) {
+    let blanks = &mut scene.panel_mut(host).given.blanks;
+    blanks.push(("loadoutclass".to_owned(), "#BackpackTitle".to_owned()));
+    blanks.push(("backpackpage".to_owned(), format!("1/{BACKPACK_PAGES}")));
+    for (list, first) in [
+        ("ShowRarityComboBox", "#TF_Backpack_ShowMarketableBorders"),
+        ("SortByComboBox", "#Backpack_SortBy_Header"),
+    ] {
+        if let Some(list) = scene.child(host, list) {
+            scene.panel_mut(list).given.words = Some(first.to_owned());
+        }
+    }
+    let Some(template) = scene.inner_layout(host, "pagebuttons_kv") else {
+        return;
+    };
+    let scale = scene.scale();
+    let number = |key: &str| scene.panel(host).setting(key).map_or(0, units::whole);
+    let per_row = number("page_button_per_row").max(1);
+    let [y, across, down, tall, offcenter] = [
+        "page_button_y",
+        "page_button_x_delta",
+        "page_button_y_delta",
+        "page_button_height",
+        "item_backpack_offcenter_x",
+    ]
+    .map(|key| scale.to_pixels(number(key)));
+    // They share the width of the grid of items, in rows.
+    let bar = 2 * offcenter.abs();
+    let wide = (bar - (per_row - 1) * across) / per_row;
+    let start = scene.panel(host).rect.width / 2 + offcenter;
+    for i in 0..BACKPACK_PAGES {
+        let page = scene.add_panel(host, &format!("page_{i}"));
+        let (row, column) = (i / per_row, i % per_row);
+        scene.hold(
+            page,
+            Rect {
+                x: start + column * (wide + across),
+                y: y + row * (tall + down),
+                width: wide,
+                height: tall,
+            },
+        );
+        scene.apply_as(page, template.clone(), "pagebuttons_kv");
+        let panel = scene.panel_mut(page);
+        panel.visible = true;
+        panel
+            .given
+            .blanks
+            .push(("page".to_owned(), (i + 1).to_string()));
+        // Only pages with new items in them say so.
+        if let Some(new) = scene.child(page, "New") {
+            scene.panel_mut(new).visible = false;
+        }
+        // The page that's open has an orange button.
+        if let Some(button) = scene.child(page, "Button").filter(|_| i == 0) {
+            scene.panel_mut(button).given.fill = Some([145, 73, 59, 255]);
+        }
     }
 }
 
@@ -1117,7 +1361,9 @@ pub fn main_menu(files: &dyn Files, screen: Screen, options: &Options) -> Result
     let layout = merge::load(files, "resource/ui/mainmenuoverride.res", &options)?;
     let menu = scene.add_panel(Scene::ROOT, "MainMenuOverride");
     scene.apply(menu, layout);
-    rank_panels(&mut scene, files, &options);
+    rank_panels(&mut scene, files, &options, None);
+    badges(&mut scene, files, &options, None);
+    friends(&mut scene, files, &options);
     dashboard(&mut scene, files, &options);
     Ok(scene)
 }
@@ -1125,25 +1371,17 @@ pub fn main_menu(files: &dyn Files, screen: Screen, options: &Options) -> Result
 /// The main menu with the list of ways to play open beside it.
 pub fn find_game(files: &dyn Files, screen: Screen, options: &Options) -> Result<Scene, NotFound> {
     let mut scene = main_menu(files, screen, options)?;
-    let Ok(layout) = merge::load(
+    // The file calls the panel this.
+    let Some(side) = side_panel(
+        &mut scene,
         files,
-        "resource/ui/matchmakingdashboardplaylist.res",
         options,
+        "resource/ui/matchmakingdashboardplaylist.res",
+        "ExpandableList",
+        &[],
     ) else {
         return Ok(scene);
     };
-    // The file calls the panel this.
-    let side = scene.add_panel(Scene::ROOT, "ExpandableList");
-    scene.apply(side, layout);
-    // The game fades this in with an animation, from clear.
-    if let Some(shade) = scene.child(side, "Shade") {
-        scene.panel_mut(shade).visible = false;
-    }
-    // It slides in from the right edge, where its file puts it.
-    let Rect { x, y, width, .. } = scene.panel(side).rect;
-    if x + width > screen.width {
-        scene.fix(side, screen.width - width, y);
-    }
     if let Some(list) = scene.child(side, "playlist") {
         if let Ok(layout) = merge::load(files, "resource/ui/matchmakingplaylist.res", options) {
             scene.apply(list, layout);
@@ -1170,6 +1408,245 @@ pub fn find_game(files: &dyn Files, screen: Screen, options: &Options) -> Result
             }
         }
     }
+    Ok(scene)
+}
+
+/// One of the panels that slides in from the right of the main menu, such as
+/// a queue. The rest of the menu is dimmed behind it.
+fn side_panel(
+    scene: &mut Scene,
+    files: &dyn Files,
+    options: &Options,
+    file: &str,
+    name: &str,
+    made: &[(&str, &str, &str)],
+) -> Option<PanelId> {
+    let layout = merge::load(files, file, options).ok()?;
+    let screen = scene.panel(Scene::ROOT).rect;
+    // The game puts this over the menu, but not over the bar along the
+    // bottom. It asks for it nearly black, but on screen the menu stays
+    // about a third as bright, which is what's copied here.
+    let dimmer = scene.add_panel(Scene::ROOT, "DashboardDimmer");
+    let footer = scene.scale().to_pixels(59);
+    scene.hold(
+        dimmer,
+        Rect {
+            x: 0,
+            y: 0,
+            width: screen.width,
+            height: screen.height - footer,
+        },
+    );
+    {
+        let panel = scene.panel_mut(dimmer);
+        panel.z = 1000;
+        panel.given.fill = Some([0, 0, 0, 173]);
+    }
+    let side = scene.add_panel(Scene::ROOT, name);
+    // Some parts are made by the game's code, so their blocks in the file
+    // don't say what they are.
+    for &(group, part, control) in made {
+        let group = scene
+            .child(side, group)
+            .unwrap_or_else(|| scene.add_panel(side, group));
+        let part = scene.add_panel(group, part);
+        scene.panel_mut(part).control = Some(control.to_owned());
+    }
+    scene.apply(side, layout);
+    // While it's the one on top, the game fades its shade and inner fade
+    // out, and hides the button that goes back to the one under it.
+    for part in ["Shade", "InnerGradient", "ReturnButton"] {
+        if let Some(part) = scene.child(side, part) {
+            scene.panel_mut(part).visible = false;
+        }
+    }
+    // It slides in until its right edge meets the screen's.
+    let Rect { y, width, .. } = scene.panel(side).rect;
+    scene.fix(side, screen.width - width, y);
+    rank_panels(scene, files, options, Some(side));
+    badges(scene, files, options, Some(side));
+    Some(side)
+}
+
+/// One kind of casual match: its name, what it's about, and its picture.
+type Mode = (&'static str, &'static str, &'static str);
+
+/// The kinds of casual match, as the game's item schema groups them. The
+/// game reads these from its schema; seasonal ones are left out.
+const CASUAL_GROUPS: &[(&str, &[Mode])] = &[
+    (
+        "#TF_MMCat_Core",
+        &[
+            (
+                "#Gametype_AttackDefense",
+                "#Gametype_AttackDefense_Desc",
+                "casual/gametype_ad",
+            ),
+            ("#Gametype_CTF", "#Gametype_CTF_Desc", "casual/gametype_ctf"),
+            ("#Gametype_CP", "#Gametype_CP_Desc", "casual/gametype_cp"),
+            (
+                "#Gametype_Koth",
+                "#Gametype_KOTH_Desc",
+                "casual/gametype_koth",
+            ),
+            (
+                "#Gametype_Escort",
+                "#Gametype_Escort_Desc",
+                "casual/gametype_payload",
+            ),
+        ],
+    ),
+    (
+        "#TF_MMCat_Alternative",
+        &[
+            (
+                "#Gametype_EscortRace",
+                "#Gametype_EscortRace_Desc",
+                "casual/gametype_plr",
+            ),
+            (
+                "#GameType_Misc",
+                "#GameType_Misc_Desc",
+                "casual/gametype_arena",
+            ),
+            (
+                "#GameType_Powerup",
+                "#Gametype_Powerup_Desc",
+                "casual/gametype_mannpower",
+            ),
+            (
+                "#GameType_Passtime",
+                "#Gametype_Passtime_Desc",
+                "casual/gametype_passtime",
+            ),
+        ],
+    ),
+];
+
+/// The main menu with the casual queue open: the maps to play on, in groups.
+pub fn casual_queue(
+    files: &dyn Files,
+    screen: Screen,
+    options: &Options,
+) -> Result<Scene, NotFound> {
+    let mut scene = main_menu(files, screen, options)?;
+    let Some(side) = side_panel(
+        &mut scene,
+        files,
+        options,
+        "resource/ui/matchmakingdashboardcasualcriteria.res",
+        "CasualCriteria",
+        &[],
+    ) else {
+        return Ok(scene);
+    };
+    let Some(criteria) = scene.child(side, "criteria") else {
+        return Ok(scene);
+    };
+    if let Ok(layout) = merge::load(files, "resource/ui/matchmakingcasualcriteria.res", options) {
+        scene.apply(criteria, layout);
+    }
+    rank_panels(&mut scene, files, options, Some(criteria));
+    badges(&mut scene, files, options, Some(criteria));
+    let Some(list) = scene
+        .child(criteria, "PlaylistBGPanel")
+        .and_then(|bg| scene.child(bg, "GameModesList"))
+    else {
+        return Ok(scene);
+    };
+    if let Some(selected) = scene
+        .child(criteria, "PlaylistBGPanel")
+        .and_then(|bg| scene.child(bg, "SelectedCount"))
+    {
+        scene.panel_mut(selected).given.blanks.push((
+            "selected_maps_count".to_owned(),
+            "109 maps selected".to_owned(),
+        ));
+    }
+    let group_file = merge::load(files, "resource/ui/matchmakinggrouppanel.res", options).ok();
+    let category_file =
+        merge::load(files, "resource/ui/matchmakingcategorypanel.res", options).ok();
+    let scale = scene.scale();
+    // The list puts each one under the last, with a few plain pixels
+    // between, never scaled.
+    let mut y = 0;
+    for (number, (group, categories)) in CASUAL_GROUPS.iter().enumerate() {
+        let panel = scene.add_panel(list, &format!("Group{}", number + 1));
+        if let Some(layout) = group_file.clone() {
+            scene.apply_as(panel, layout, "MatchmakingGroupPanel");
+        }
+        if let Some(check) = scene.child(panel, "Checkbutton") {
+            scene.panel_mut(check).given.words = Some((*group).to_owned());
+        }
+        y += if number > 0 { 2 } else { -4 };
+        let Rect { x, height, .. } = scene.panel(panel).rect;
+        scene.fix(panel, x, y);
+        y += height;
+        for (index, (title, desc, picture)) in categories.iter().enumerate() {
+            let name = format!("Group{}Mode{}", number + 1, index + 1);
+            let panel = scene.add_panel(list, &name);
+            if let Some(layout) = category_file.clone() {
+                scene.apply_as(panel, layout, "MatchmakingCategoryPanel");
+            }
+            if let Some(top) = scene.child(panel, "TopContainer") {
+                let given = &mut scene.panel_mut(top).given;
+                given
+                    .blanks
+                    .push(("title_token".to_owned(), (*title).to_owned()));
+                given
+                    .blanks
+                    .push(("desc_token".to_owned(), (*desc).to_owned()));
+                if let Some(image) = scene.child(top, "BGImage") {
+                    scene.panel_mut(image).given.picture = Some((*picture).to_owned());
+                }
+            }
+            // Until it's opened to show its maps, it's this tall.
+            let shut = scene
+                .panel(panel)
+                .setting("collapsed_height")
+                .map_or(17, units::whole);
+            let Rect { x, width, .. } = scene.panel(panel).rect;
+            scene.resize(panel, width, scale.to_pixels(shut));
+            y += if index > 0 { 5 } else { 0 };
+            scene.fix(panel, x, y);
+            y += scene.panel(panel).rect.height;
+        }
+    }
+    Ok(scene)
+}
+
+/// The main menu with the competitive queue open.
+pub fn competitive_queue(
+    files: &dyn Files,
+    screen: Screen,
+    options: &Options,
+) -> Result<Scene, NotFound> {
+    let mut scene = main_menu(files, screen, options)?;
+    side_panel(
+        &mut scene,
+        files,
+        options,
+        "resource/ui/matchmakingdashboardcomp.res",
+        "CompStats",
+        &[],
+    );
+    Ok(scene)
+}
+
+/// The main menu with Mann vs. Machine open: Mann Up or Boot Camp.
+pub fn mvm_queue(files: &dyn Files, screen: Screen, options: &Options) -> Result<Scene, NotFound> {
+    let mut scene = main_menu(files, screen, options)?;
+    side_panel(
+        &mut scene,
+        files,
+        options,
+        "resource/ui/matchmakingdashboardmvmmodeselect.res",
+        "MVMModeSelect",
+        &[
+            ("MannUpGroupBox", "PlayNowButton", "CExButton"),
+            ("PracticeGroupBox", "PracticeButton", "CExButton"),
+        ],
+    );
     Ok(scene)
 }
 
@@ -1222,14 +1699,207 @@ fn dashboard(scene: &mut Scene, files: &dyn Files, options: &Options) {
     }
 }
 
+/// Made-up friends for the friends list: who, what they're doing, and the
+/// picture shown for them. The game lists the ones playing TF2 first.
+const FRIENDS: &[(&str, &str, &str, &str)] = &[
+    (
+        "Jane Doe",
+        "#TF_Friends_PlayingTF2",
+        "CreditsGreen",
+        "../hud/class_soldierred",
+    ),
+    (
+        "Mikhail",
+        "#TF_Friends_PlayingTF2",
+        "CreditsGreen",
+        "../hud/class_heavyblue",
+    ),
+    (
+        "Tavish DeGroot",
+        "#TF_Friends_PlayingOther",
+        "ProgressBarBlue",
+        "../hud/class_demored",
+    ),
+    (
+        "Dell Conagher",
+        "#TF_Friends_Online",
+        "ProgressBarBlue",
+        "../hud/class_engiblue",
+    ),
+    (
+        "Ludwig",
+        "#TF_Friends_Online",
+        "ProgressBarBlue",
+        "../hud/class_medicred",
+    ),
+    (
+        "Mundy",
+        "#TF_Friends_Online",
+        "ProgressBarBlue",
+        "../hud/class_sniperblue",
+    ),
+    (
+        "Jeremy",
+        "#TF_Friends_Away",
+        "QuestMap_InactiveGrey",
+        "../hud/class_scoutred",
+    ),
+    (
+        "Pyro",
+        "#TF_Friends_Snooze",
+        "QuestMap_InactiveGrey",
+        "../hud/class_pyroblue",
+    ),
+];
+
+/// Fills each friends list in, as the game does from Steam, in rows.
+fn friends(scene: &mut Scene, files: &dyn Files, options: &Options) {
+    let lists: Vec<PanelId> = scene
+        .panels()
+        .filter(|(_, p)| {
+            p.control
+                .as_deref()
+                .is_some_and(|c| c.eq_ignore_ascii_case("CSteamFriendsListPanel"))
+        })
+        .map(|(id, _)| id)
+        .collect();
+    let Ok(file) = merge::load(files, "resource/ui/steamfriendpanel.res", options) else {
+        return;
+    };
+    let scale = scene.scale();
+    for list in lists {
+        let number =
+            |key: &str, usual: i32| scene.panel(list).setting(key).map_or(usual, units::whole);
+        let columns = number("columns_count", 1).max(1);
+        let [inset_x, inset_y, column_gap, row_gap] = [
+            ("inset_x", 10),
+            ("inset_y", 10),
+            ("column_gap", 10),
+            ("row_gap", 5),
+        ]
+        .map(|(key, usual)| scale.to_pixels(number(key, usual)));
+        let size = scene.inner_block(list, "friendpanel_kv").map(|kv| {
+            let space = scene.panel(list).rect;
+            units::size(
+                kv.value("wide"),
+                kv.value("tall"),
+                (scale.to_pixels(100), scale.to_pixels(20)),
+                units::Space {
+                    width: space.width,
+                    height: space.height,
+                },
+                scale,
+            )
+        });
+        let (width, height) = size.unwrap_or((scale.to_pixels(100), scale.to_pixels(20)));
+        for (i, &(name, status, colour, picture)) in FRIENDS.iter().enumerate() {
+            let i = i as i32;
+            let friend = scene.add_panel(list, name);
+            scene.hold(
+                friend,
+                Rect {
+                    x: (i % columns) * (width + column_gap) + inset_x,
+                    y: (i / columns) * (height + row_gap) + inset_y,
+                    width,
+                    height,
+                },
+            );
+            // The game's code makes these, so the file doesn't say what they
+            // are.
+            for (part, control) in [
+                ("avatar", "CAvatarImagePanel"),
+                ("StatusLabel", "Label"),
+                ("InteractButton", "CExButton"),
+            ] {
+                let part = scene.add_panel(friend, part);
+                scene.panel_mut(part).control = Some(control.to_owned());
+            }
+            scene.apply(friend, file.clone());
+            let given = &mut scene.panel_mut(friend).given;
+            given.blanks.push(("name".to_owned(), name.to_owned()));
+            given.blanks.push(("status".to_owned(), status.to_owned()));
+            if let Some(label) = scene.child(friend, "StatusLabel") {
+                scene.panel_mut(label).given.colour = Some(colour.to_owned());
+            }
+            if let Some(avatar) = scene.child(friend, "avatar") {
+                scene.panel_mut(avatar).given.picture = Some(picture.to_owned());
+            }
+        }
+    }
+}
+
+/// The player's level for badges: a made-up one.
+const LEVEL: i32 = 1;
+
+/// Fills in the panels that show the player's casual badge, as a 3D model.
+fn badges(scene: &mut Scene, files: &dyn Files, options: &Options, under: Option<PanelId>) {
+    let found: Vec<PanelId> = scene
+        .panels()
+        .filter(|&(id, _)| under.is_none_or(|under| scene.is_inside(id, under)))
+        .filter(|(_, p)| {
+            let control = p.control.as_deref().unwrap_or_default();
+            ["CTFBadgePanel", "CTFLocalPlayerBadgePanel"]
+                .iter()
+                .any(|kind| control.eq_ignore_ascii_case(kind))
+        })
+        .map(|(id, _)| id)
+        .collect();
+    for badge in found {
+        // The game makes the model panel itself, and fills it from this file.
+        let model = scene
+            .child(badge, "BadgePanel")
+            .unwrap_or_else(|| scene.add_panel(badge, "BadgePanel"));
+        if let Ok(layout) = merge::load(files, "resource/ui/badgepanel.res", options) {
+            scene.apply(model, layout);
+        }
+        let panel = scene.panel_mut(model);
+        if panel.control.is_none() {
+            panel.control = Some("CModelImagePanel".to_owned());
+        }
+        casual_badge(panel);
+    }
+}
+
+/// Sets a casual badge model up for the player's level, as the game does: the
+/// colour changes every 25 levels, and the stars, bullets, plates and banner
+/// within that.
+fn casual_badge(panel: &mut crate::Panel) {
+    let index = LEVEL - 1;
+    let (bullets, plates, banner) = match (index / 5) % 5 {
+        0 => (0, 0, 0),
+        1 => (1, 0, 0),
+        2 => (2, 1, 0),
+        3 => (3, 2, 1),
+        _ => (4, 3, 1),
+    };
+    for (key, value) in [
+        ("modelname", "models/vgui/12v12_badge.mdl".to_owned()),
+        ("skin", (LEVEL / 25).to_string()),
+        ("body:stars", (index % 5 + 1).to_string()),
+        ("body:bullets", bullets.to_string()),
+        ("body:plates", plates.to_string()),
+        ("body:banner", banner.to_string()),
+    ] {
+        match panel
+            .model
+            .iter_mut()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        {
+            Some((_, v)) => *v = value,
+            None => panel.model.push((key.to_owned(), value)),
+        }
+    }
+}
+
 /// The file the game loads into each rank panel.
 pub const RANK_PANEL: &str = "resource/ui/pvprankpanel.res";
 
 /// Fills in the panels that show a player's rank, with the badge that the
 /// game would pick for them.
-fn rank_panels(scene: &mut Scene, files: &dyn Files, options: &Options) {
+fn rank_panels(scene: &mut Scene, files: &dyn Files, options: &Options, under: Option<PanelId>) {
     let ranks: Vec<_> = scene
         .panels()
+        .filter(|&(id, _)| under.is_none_or(|under| scene.is_inside(id, under)))
         .filter(|(_, panel)| {
             let control = panel.control.as_deref().unwrap_or_default();
             ["CPvPRankPanel", "CMiniPvPRankPanel"]
@@ -1285,14 +1955,21 @@ fn rank_panels(scene: &mut Scene, files: &dyn Files, options: &Options) {
         if panel.control.is_none() {
             panel.control = Some("CBaseModelPanel".to_owned());
         }
-        match panel
+        let named = panel
             .model
-            .iter_mut()
+            .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case("modelname"))
-        {
-            Some((_, name)) if name.is_empty() => *name = badge.to_owned(),
-            Some(_) => {}
-            None => panel.model.push(("modelname".to_owned(), badge.to_owned())),
+            .is_some_and(|(_, name)| !name.trim().is_empty());
+        if named {
+            continue;
+        }
+        if badge.contains("12v12") {
+            casual_badge(panel);
+        } else {
+            panel
+                .model
+                .retain(|(key, _)| !key.eq_ignore_ascii_case("modelname"));
+            panel.model.push(("modelname".to_owned(), badge.to_owned()));
         }
     }
 }

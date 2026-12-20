@@ -9,6 +9,10 @@ import { Icon, SelectionFrame } from './kit/kit';
 import { usePicture } from './pictures';
 import { percent, snap, type Scene } from './scene';
 
+/** The main menu, with or without something open beside it. */
+const isMenu = (kind: string) =>
+  ['main-menu', 'find-game', 'casual-queue', 'competitive-queue', 'mvm-queue'].includes(kind);
+
 /** Something being dragged: which area is going where. */
 export interface Move {
   id: string;
@@ -61,6 +65,10 @@ interface Props {
   width: number;
   height: number;
   selected: string | null;
+  /** Others chosen along with it, which move with it. */
+  also: ReadonlySet<string>;
+  /** Shift and a click choose one more, or one fewer. */
+  onToggle: (id: string) => void;
   /** A move that's being made or saved. */
   move: Move | null;
   onMove: (move: Move | null) => void;
@@ -98,7 +106,7 @@ interface Look {
 const WHOLE: Look = { zoom: 1, x: 0, y: 0 };
 
 export function Stage(props: Props) {
-  const { scene, kind, width, height, selected, move, onMove, onDrop, onRotate, onSelect, onMenu, tools, locate } = props;
+  const { scene, kind, width, height, selected, also, onToggle, move, onMove, onDrop, onRotate, onSelect, onMenu, tools, locate } = props;
   const room = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const [space, setSpace] = useState<[width: number, height: number]>([width / 2, height / 2]);
@@ -219,7 +227,14 @@ export function Stage(props: Props) {
   const things = useMemo(() => {
     const visible = scene.visible();
     const moved = movingId ? scene.byId.get(movingId) : undefined;
-    const family = moved ? scene.family(moved) : undefined;
+    const family = moved ? new Set(scene.family(moved)) : undefined;
+    // Everything else chosen goes along, as one.
+    if (family) {
+      for (const id of also) {
+        const other = scene.byId.get(id);
+        if (other && !other.locked && !other.sample) for (const part of scene.family(other)) family.add(part);
+      }
+    }
     // A part on its way somewhere shows whole, so it can be seen to land.
     const whole = moved?.parent ? family : undefined;
     // Places that the game fills in go behind, so they don't cover the rest.
@@ -234,10 +249,17 @@ export function Stage(props: Props) {
         spin={spinning?.id === e.id ? spinning.turn! - angleOf(e) : undefined}
       />
     ));
-  }, [scene, movingId, originX, originY, spinning?.id, spinning?.turn]);
+  }, [scene, movingId, originX, originY, spinning?.id, spinning?.turn, also]);
 
   const choice = selected ? scene.byId.get(selected) : undefined;
-  const extent = move && move.id === selected ? move.to : choice && scene.extent(choice);
+  // With others chosen too, the box goes round all of them.
+  const together = choice && also.size ? chosenTogether(scene, choice, also) : null;
+  const extent =
+    move && move.id === selected
+      ? move.to
+      : together
+        ? around(together.map((e) => scene.extent(e)))
+        : choice && scene.extent(choice);
 
   const start = (event: PointerEvent, how: 'move' | Handle | 'turn') => {
     if (event.button !== 0 || !stage.current) return;
@@ -247,6 +269,12 @@ export function Stage(props: Props) {
 
     // Pressing on what's already chosen moves it. Letting go without moving
     // goes one step deeper instead.
+    // Shift and a click choose one more, or one fewer, without moving.
+    if (how === 'move' && event.shiftKey) {
+      const hit = scene.pick(startX, startY, null);
+      if (hit) onToggle(hit.id);
+      return;
+    }
     const hit = how !== 'move' ? choice : scene.pick(startX, startY, selected);
     const keep = !!choice && !!hit && scene.family(choice).has(hit.id);
     const target = keep ? choice : hit;
@@ -256,8 +284,10 @@ export function Stage(props: Props) {
     }
     if (!keep) onSelect(target.id);
 
-    const from = scene.extent(target);
-    const free = target.by_game || scene.parts(target.id).length === 0;
+    const group = target === choice ? together : null;
+    const from = group ? around(group.map((e) => scene.extent(e))) : scene.extent(target);
+    // Several together keep their shape, like a group.
+    const free = !group && (target.by_game || scene.parts(target.id).length === 0);
     const [across, down] = scene.guides(target);
     const reach = REACH / scale;
     let latest: Move | null = null;
@@ -289,8 +319,9 @@ export function Stage(props: Props) {
         const both = e.altKey ? 2 : 1;
         let wide = Math.max(from[2] + dx * across * both, 4);
         let tall = Math.max(from[3] + dy * down * both, 4);
-        // Groups keep their shape, or what's in them would look squashed.
-        if ((!free || e.shiftKey) && across !== 0 && down !== 0) {
+        // Groups keep their shape, or what's in them would look squashed,
+        // and Shift lets them go. For anything else, Shift keeps the shape.
+        if (!free !== e.shiftKey && across !== 0 && down !== 0) {
           const factor = Math.max(wide / from[2], tall / from[3], 0.05);
           [wide, tall] = [from[2] * factor, from[3] * factor];
         }
@@ -372,11 +403,19 @@ export function Stage(props: Props) {
         role="img"
         aria-label={`Preview at ${width} by ${height}. Use the list to choose something with the keyboard, then the arrow keys to move it.`}
       >
-        {kind === 'main-menu' || kind === 'find-game' ? <Menu picture={scene.view.backdrop} /> : backdrop === 'room' && <img src={roomPicture} alt="" draggable={false} />}
+        {isMenu(kind) ? <Menu picture={scene.view.backdrop} /> : backdrop === 'room' && <img src={roomPicture} alt="" draggable={false} />}
         {/* Drawn at the game's real size, then shrunk, so sums stay exact. */}
         <div className="screen" style={style}>
           {things}
         </div>
+        {/* Each one chosen has an outline, until they're on the move. */}
+        {together &&
+          !(move && move.id === selected) &&
+          together.map((e) => (
+            <div key={e.id} className="frame also">
+              <SelectionFrame box={percent(scene.extent(e), width, height)} locked />
+            </div>
+          ))}
         {choice && extent && move?.turn === undefined && (
           <div className="frame">
             <SelectionFrame
@@ -394,11 +433,11 @@ export function Stage(props: Props) {
             handles={
               choice.locked
                 ? []
-                : choice.by_game || scene.parts(choice.id).length === 0
+                : !together && (choice.by_game || scene.parts(choice.id).length === 0)
                   ? [...CORNERS, ...SIDES]
                   : CORNERS
             }
-            turn={turning(choice) ? (move?.turn ?? angleOf(choice)) : null}
+            turn={!together && turning(choice) ? (move?.turn ?? angleOf(choice)) : null}
             turning={move?.turn !== undefined}
             onGrab={start}
           />
@@ -420,7 +459,7 @@ export function Snapshot({ scene, kind, width, height, tall }: { scene: Scene; k
   }, [scene]);
   return (
     <span className="stage snapshot" style={{ width: width * scale, height: tall }}>
-      {kind === 'main-menu' || kind === 'find-game' ? <Menu picture={scene.view.backdrop} /> : backdrop === 'room' && <img src={roomPicture} alt="" draggable={false} />}
+      {isMenu(kind) ? <Menu picture={scene.view.backdrop} /> : backdrop === 'room' && <img src={roomPicture} alt="" draggable={false} />}
       <span className="screen" style={{ width, height, transform: `scale(${scale})` }}>
         {things}
       </span>
@@ -760,4 +799,21 @@ function Menu({ picture }: { picture: string | null }) {
       <path d="M640 0h480v480H820z" fill="#7d7567" />
     </svg>
   );
+}
+
+/** What's chosen, the main one first, leaving out what can't be moved. */
+export function chosenTogether(scene: Scene, choice: Element, also: ReadonlySet<string>): Element[] {
+  const others = [...also]
+    .map((id) => scene.byId.get(id))
+    .filter((e): e is Element => !!e && !e.locked && !e.sample);
+  return [choice, ...others];
+}
+
+/** The smallest box round all of these. */
+export function around(areas: Area[]): Area {
+  const left = Math.min(...areas.map((a) => a[0]));
+  const top = Math.min(...areas.map((a) => a[1]));
+  const right = Math.max(...areas.map((a) => a[0] + a[2]));
+  const bottom = Math.max(...areas.map((a) => a[1] + a[3]));
+  return [left, top, right - left, bottom - top];
 }

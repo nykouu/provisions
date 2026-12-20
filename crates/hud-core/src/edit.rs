@@ -79,6 +79,10 @@ pub enum Change {
         /// The picture, which the app reads from wherever it is.
         #[serde(skip)]
         picture: Option<Clip>,
+        /// For an image button, when it shows this picture instead: while
+        /// the pointer is over it, or while it's held down.
+        #[serde(default)]
+        when: Moment,
     },
     /// Adds something: an image, some text, or with `shape`, a shape.
     Add {
@@ -248,6 +252,30 @@ enum New {
     Box { rounded: bool },
 }
 
+/// When an image button shows a picture.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Moment {
+    /// Most of the time.
+    #[default]
+    Always,
+    /// While the pointer is over it.
+    Hovered,
+    /// While it's being clicked.
+    Clicked,
+}
+
+impl Moment {
+    /// The button's value for this picture.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Always => "image_default",
+            Self::Hovered => "image_armed",
+            Self::Clicked => "image_selected",
+        }
+    }
+}
+
 /// Something that has a colour.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -319,6 +347,8 @@ pub enum ChangeError {
     NoRoom,
     /// It isn't a text file of a HUD.
     NotAHudFile(String),
+    /// Only buttons notice the pointer.
+    NotAButton,
 }
 
 impl fmt::Display for ChangeError {
@@ -336,6 +366,9 @@ impl fmt::Display for ChangeError {
             }
             Self::NotAHudFile(path) => write!(f, "{path} isn't a file that a HUD can change."),
             Self::File(file, error) => write!(f, "{file} can't be changed: {error}."),
+            Self::NotAButton => f.write_str(
+                "Only image buttons notice the pointer, so only they can change when hovered or clicked.",
+            ),
         }
     }
 }
@@ -483,7 +516,44 @@ impl Hud {
                 edit.write(self, &sets)
             }
             Change::File { .. } => Ok(()),
-            Change::Picture { id, name, picture } => {
+            Change::Picture {
+                id,
+                name,
+                picture,
+                when,
+            } if *when != Moment::Always => {
+                let panel = find(id)?;
+                let button = image_button(&scene, panel).ok_or(ChangeError::NotAButton)?;
+                let shown = scene.child(button, "SubImage").unwrap_or(button);
+                let rect = scene.panel(shown).rect;
+                let size = [rect.width, rect.height].map(f64::from);
+                let mut sets = Vec::new();
+                // Without a usual picture to go back to, the game would keep
+                // showing this one once the pointer leaves.
+                if scene.panel(button).setting("image_default").is_none() {
+                    let usual = scene.panel(shown).setting("image").unwrap_or_default();
+                    sets.push(Set {
+                        panel: button,
+                        key: Moment::Always.key(),
+                        value: usual.to_owned(),
+                    });
+                }
+                // An empty name with no picture takes it away again.
+                let value = if name.is_empty() && picture.is_none() {
+                    String::new()
+                } else {
+                    add_picture(self, picture.as_ref(), name, edit.shape(size))?
+                };
+                sets.push(Set {
+                    panel: button,
+                    key: when.key(),
+                    value,
+                });
+                edit.write(self, &sets)
+            }
+            Change::Picture {
+                id, name, picture, ..
+            } => {
                 let panel = find(id)?;
                 let rect = scene.panel(panel).rect;
                 let size = [rect.width, rect.height].map(f64::from);
@@ -623,7 +693,9 @@ impl Hud {
                     sets.push(Set {
                         panel,
                         key: "rotation",
-                        value: [0, 1, 3, 2][usize::from(quarters)].to_string(),
+                        // See `view::quarter_turns` for why 1 is the other
+                        // way round.
+                        value: [0, 2, 3, 1][usize::from(quarters)].to_string(),
                     });
                 }
                 edit.write(self, &sets)
@@ -738,6 +810,23 @@ impl Hud {
             None => self.read(path),
         }
     }
+}
+
+/// The image button that a panel is, or whose picture it is.
+fn image_button(scene: &Scene, panel: PanelId) -> Option<PanelId> {
+    let is_button = |id: PanelId| {
+        scene
+            .panel(id)
+            .control
+            .as_deref()
+            .is_some_and(|c| c.eq_ignore_ascii_case("CExImageButton"))
+    };
+    if is_button(panel) {
+        return Some(panel);
+    }
+    let parent = scene.panel(panel).parent?;
+    (scene.panel(panel).name.eq_ignore_ascii_case("SubImage") && is_button(parent))
+        .then_some(parent)
 }
 
 fn add_picture(
@@ -1052,7 +1141,7 @@ impl Edit<'_> {
     fn open_space(&self, kind: Kind) -> Option<PanelId> {
         match kind {
             Kind::MainHud => self.scene.find(view::OPEN_SPACE),
-            Kind::MainMenu | Kind::FindGame => self.scene.find(&["MainMenuOverride"]),
+            kind if kind.is_menu() => self.scene.find(&["MainMenuOverride"]),
             _ => {
                 let top = |(_, p): &(PanelId, &hud_layout::Panel)| p.parent == Some(Scene::ROOT);
                 self.scene.panels().find(top).map(|(id, _)| id)

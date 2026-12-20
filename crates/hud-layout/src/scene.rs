@@ -168,6 +168,27 @@ pub struct Setting {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PanelId(usize);
 
+/// What the game's own code puts into a panel, rather than its file.
+#[derive(Clone, Debug, Default)]
+pub struct Given {
+    /// Words it's given, often a `#token` to look up.
+    pub words: Option<String>,
+    /// A picture it's given.
+    pub picture: Option<String>,
+    /// A colour it's filled with.
+    pub fill: Option<[u8; 4]>,
+    /// Values for the `%name%` blanks in the words of panels inside it.
+    pub blanks: Vec<(String, String)>,
+    /// The scheme's name for the colour of its words.
+    pub colour: Option<String>,
+    /// The scheme's name for the font of its words.
+    pub font: Option<String>,
+    /// The scheme's name for the border drawn round it.
+    pub border: Option<String>,
+    /// Space before its words, in pixels.
+    pub inset: Option<i32>,
+}
+
 /// One thing on screen.
 #[derive(Clone, Debug)]
 pub struct Panel {
@@ -191,6 +212,11 @@ pub struct Panel {
     pub model: Vec<(String, String)>,
     /// Whether the game's code decides where it goes.
     pub fixed: bool,
+    /// Whether the game's code also decides its size, before its own file
+    /// is read, so the file can't move it.
+    held: bool,
+    /// What the game's code puts into it.
+    pub given: Given,
     pin: Option<Pin>,
 }
 
@@ -256,6 +282,88 @@ impl Scene {
         (panel.rect.x, panel.rect.y) = (x, y);
         panel.pin = None;
         panel.fixed = true;
+    }
+
+    /// Gives a panel the place and size the game's code gives it, before its
+    /// file is read. Its own file then only fills it in.
+    pub(crate) fn hold(&mut self, id: PanelId, rect: Rect) {
+        let panel = &mut self.panels[id.0];
+        panel.rect = rect;
+        panel.pin = None;
+        panel.fixed = true;
+        panel.held = true;
+    }
+
+    /// Changes a panel's size, as the game's code does after its file is
+    /// read. What's inside stays where it was put.
+    pub(crate) fn resize(&mut self, id: PanelId, width: i32, height: i32) {
+        let rect = &mut self.panels[id.0].rect;
+        (rect.width, rect.height) = (width, height);
+    }
+
+    /// Applies a file whose outermost block is for a panel the game makes,
+    /// under the name the game gives that panel, to a panel with another
+    /// name. The game can make many from one file this way.
+    pub(crate) fn apply_as(&mut self, id: PanelId, mut layout: Layout, block: &str) {
+        let name = self.panels[id.0].name.clone();
+        if let Some(entry) = layout
+            .entries
+            .iter_mut()
+            .find(|e| e.key.eq_ignore_ascii_case(block))
+        {
+            entry.key.clone_from(&name);
+        }
+        self.apply(id, layout);
+        // Its file may name it, but the game keeps its own name for it.
+        self.panels[id.0].name = name;
+    }
+
+    /// A block written inside one of a panel's own blocks, as a layout of
+    /// its own that reads from the same files, so changes to what's made
+    /// from it go back to where it's written.
+    pub(crate) fn inner_layout(&self, id: PanelId, key: &str) -> Option<Layout> {
+        let entry = self.inner_block(id, key)?.clone();
+        let block = self.panel(id).blocks.iter().rev().find(|block| {
+            self.layouts
+                .get(block.layout)
+                .is_some_and(|l| l.files.len() > block.origin.file)
+        })?;
+        let layout = &self.layouts[block.layout];
+        Some(Layout {
+            files: layout.files.clone(),
+            missing: Vec::new(),
+            entries: vec![entry],
+        })
+    }
+
+    /// A block written inside one of a panel's own blocks, such as the
+    /// settings a list gives each thing in it.
+    pub fn inner_block(&self, id: PanelId, key: &str) -> Option<&Entry> {
+        fn find(entries: &[Entry], origin: Origin) -> Option<&Entry> {
+            entries.iter().find_map(|entry| {
+                if entry.origin == origin {
+                    Some(entry)
+                } else {
+                    find(entry.entries(), origin)
+                }
+            })
+        }
+        self.panel(id).blocks.iter().rev().find_map(|block| {
+            let layout = self.layouts.get(block.layout)?;
+            find(&layout.entries, block.origin)?.get(key)
+        })
+    }
+
+    /// Whether one panel is somewhere inside another.
+    pub fn is_inside(&self, id: PanelId, outer: PanelId) -> bool {
+        let mut at = self.panel(id).parent;
+        while let Some(parent) = at {
+            if parent == outer {
+                return true;
+            }
+            at = self.panel(parent).parent;
+        }
+        false
     }
 
     pub(crate) fn panel_mut(&mut self, id: PanelId) -> &mut Panel {
@@ -441,18 +549,20 @@ impl Scene {
         let panel = &mut self.panels[id.0];
 
         let rect = &mut panel.rect;
-        (rect.width, rect.height) = units::size(
-            block.value("wide"),
-            block.value("tall"),
-            (rect.width, rect.height),
-            space,
-            scale,
-        );
-        if let Some(text) = block.value("xpos") {
-            rect.x = units::position(text, rect.width, space.width, scale);
-        }
-        if let Some(text) = block.value("ypos") {
-            rect.y = units::position(text, rect.height, space.height, scale);
+        if !panel.held {
+            (rect.width, rect.height) = units::size(
+                block.value("wide"),
+                block.value("tall"),
+                (rect.width, rect.height),
+                space,
+                scale,
+            );
+            if let Some(text) = block.value("xpos") {
+                rect.x = units::position(text, rect.width, space.width, scale);
+            }
+            if let Some(text) = block.value("ypos") {
+                rect.y = units::position(text, rect.height, space.height, scale);
+            }
         }
 
         if let Some(z) = block.value("zpos") {
@@ -470,11 +580,13 @@ impl Scene {
             panel.name = name.to_owned();
         }
         let corner = |key| block.value(key).map_or(Corner::TopLeft, Corner::parse);
-        panel.pin = block.value("pin_to_sibling").map(|sibling| Pin {
-            sibling: sibling.to_owned(),
-            ours: corner("pin_corner_to_sibling"),
-            theirs: corner("pin_to_sibling_corner"),
-        });
+        if !panel.held {
+            panel.pin = block.value("pin_to_sibling").map(|sibling| Pin {
+                sibling: sibling.to_owned(),
+                ours: corner("pin_corner_to_sibling"),
+                theirs: corner("pin_to_sibling_corner"),
+            });
+        }
         panel.blocks.push(Block {
             name: block.key.clone(),
             layout: source,
@@ -561,6 +673,8 @@ impl Panel {
             settings: Vec::new(),
             model: Vec::new(),
             fixed: false,
+            held: false,
+            given: Given::default(),
             pin: None,
         }
     }

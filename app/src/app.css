@@ -433,6 +433,13 @@ ol {
 .frame .hk-sel {
   display: none;
 }
+/* Others chosen along with it have an outline but no handles. */
+.frame.also .hk-sel {
+  display: block;
+  box-shadow:
+    0 0 0 1px var(--select),
+    0 0 0 2px var(--ink);
+}
 
 /* Handles, like in image editors */
 .handles {
@@ -1163,4 +1170,19 @@ button.opener:hover {
 .thing.by-game.quiet {
   border: 0;
   background: none;
+}
+
+/* The search box stays at the top of the list as it scrolls. */
+.list .search {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin-bottom: var(--space-2);
+}
+
+/* A picture an image button swaps to. */
+.moment {
+  display: grid;
+  gap: var(--space-1);
+  margin-bottom: var(--space-3);
 }

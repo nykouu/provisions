@@ -364,3 +364,163 @@ fn backpack_slots_go_where_the_game_puts_them() {
     assert_eq!((repeats[0].x, repeats[0].y), (32 + 58, 60));
     assert_eq!((repeats[9].x, repeats[9].y), (32, 60 + 45));
 }
+
+#[test]
+fn tabbed_pages_go_under_the_title_and_tabs() {
+    let info = r#""x" {
+        "character_info" { "fieldName" "character_info" "wide" "f0" "tall" "480"
+            "settitlebarvisible" "1" "title_font" "Big" }
+        "Sheet" { "fieldName" "Sheet" "tabheight" "20" "yoffset" "14" }
+    }"#;
+    let items = r#""x" {
+        "CharInfoLoadoutSubPanel" { "ControlName" "Frame" "fieldName" "CharInfoLoadoutSubPanel" "xpos" "0" "ypos" "40" "wide" "f0" "tall" "480"
+            "selectlabely_default" "25"
+            "SelectLabel" { "ControlName" "CExLabel" "ypos" "300" "tall" "30" }
+            "LoadoutChangesLabel" { "ControlName" "CExLabel" "ypos" "35" "tall" "30" }
+        }
+    }"#;
+    let scheme = r#""Scheme" { "Fonts" { "Big" { "1" { "name" "TF2 Build" "tall" "24" } } } }"#;
+    let files = files(&[
+        ("resource/ui/charinfopanel.res", info),
+        ("resource/ui/charinfoloadoutsubpanel.res", items),
+        ("resource/clientscheme.res", scheme),
+    ]);
+    let screen = Screen {
+        width: 2560,
+        height: 1440,
+    };
+    let scene = hud_layout::game::ITEMS
+        .build(&files, screen, &Options::default())
+        .unwrap();
+    let page = scene
+        .find(&["character_info", "CharInfoLoadoutSubPanel"])
+        .unwrap();
+    // Wherever its file puts it: under a title bar of (5 + 7 + 1) units and
+    // 24 unscaled pixels of title, then 20 + 14 units of tabs.
+    let rect = scene.panel(page).rect;
+    assert_eq!(rect.y, 13 * 3 + 24 + 34 * 3);
+    // Away from a match the note is hidden and the heading moves up.
+    let label = scene.child(page, "SelectLabel").unwrap();
+    assert_eq!(scene.panel(label).rect.y, 25 * 3);
+    let note = scene.child(page, "LoadoutChangesLabel").unwrap();
+    assert!(!scene.panel(note).visible);
+}
+
+#[test]
+fn queues_slide_in_on_the_right_with_their_kinds_of_match() {
+    let menu =
+        r#""x" { "MainMenuOverride" { "fieldName" "MainMenuOverride" "wide" "f0" "tall" "480" } }"#;
+    let side = r#""x" {
+        "CasualCriteria" { "fieldName" "CasualCriteria" "xpos" "r0" "ypos" "10" "wide" "270" "tall" "f70" "proportionaltoparent" "1" }
+        "InnerGradient" { "ControlName" "ImagePanel" "fieldName" "InnerGradient" "wide" "30" "tall" "f0" }
+        "criteria" { "ControlName" "CCasualCriteriaPanel" "fieldName" "criteria" "ypos" "40" "wide" "f0" "tall" "f73" "proportionaltoparent" "1" }
+    }"#;
+    let criteria = r#""x" {
+        "PlaylistBGPanel" { "ControlName" "EditablePanel" "fieldName" "PlaylistBGPanel" "wide" "f0" "tall" "f0" "proportionaltoparent" "1"
+            "GameModesList" { "ControlName" "CScrollableList" "fieldName" "GameModesList" "ypos" "65" "wide" "f15" "tall" "f65" "proportionaltoparent" "1" }
+        }
+    }"#;
+    let group = r#""x" {
+        "MatchmakingGroupPanel" { "fieldName" "ScrollableImageListEntry" "wide" "f0" "tall" "25" "proportionaltoparent" "1" }
+        "Checkbutton" { "ControlName" "CExCheckButton" "fieldName" "Checkbutton" "labeltext" "" }
+    }"#;
+    let category = r#""x" {
+        "MatchmakingCategoryPanel" { "fieldName" "MatchmakingCategoryPanel" "wide" "f0" "tall" "50" "collapsed_height" "57" "proportionaltoparent" "1" }
+        "TopContainer" { "ControlName" "EditablePanel" "fieldName" "TopContainer" "wide" "f0" "tall" "f0"
+            "Title" { "ControlName" "CExLabel" "labelText" "%title_token%" }
+            "BGImage" { "ControlName" "ImagePanel" "fieldName" "BGImage" }
+        }
+    }"#;
+    let files = files(&[
+        ("resource/ui/mainmenuoverride.res", menu),
+        ("resource/ui/matchmakingdashboardcasualcriteria.res", side),
+        ("resource/ui/matchmakingcasualcriteria.res", criteria),
+        ("resource/ui/matchmakinggrouppanel.res", group),
+        ("resource/ui/matchmakingcategorypanel.res", category),
+    ]);
+    let screen = Screen {
+        width: 640,
+        height: 480,
+    };
+    let scene = hud_layout::game::casual_queue(&files, screen, &Options::default()).unwrap();
+    let side = scene.find(&["CasualCriteria"]).unwrap();
+    assert_eq!(scene.panel(side).rect.x, 640 - 270);
+    let inner = scene.child(side, "InnerGradient").unwrap();
+    assert!(!scene.panel(inner).visible);
+    // Something dims the menu behind it, down to the bar along the bottom.
+    let dimmer = scene.find(&["DashboardDimmer"]).unwrap();
+    assert_eq!(scene.panel(dimmer).rect.height, 480 - 59);
+    let list = [
+        "CasualCriteria",
+        "criteria",
+        "PlaylistBGPanel",
+        "GameModesList",
+    ];
+    let at = |name: &str| {
+        let mut path = list.to_vec();
+        path.push(name);
+        scene.panel(scene.find(&path).unwrap()).rect
+    };
+    // A heading for each group, then its kinds of match, a few pixels apart.
+    assert_eq!(at("Group1").y, -4);
+    assert_eq!(at("Group1Mode1").y, -4 + 25);
+    assert_eq!(at("Group1Mode1").height, 57);
+    assert_eq!(at("Group1Mode2").y, -4 + 25 + 57 + 5);
+    assert_eq!(at("Group2").y, -4 + 25 + 5 * 57 + 4 * 5 + 2);
+    let mode = scene.find(&[
+        list[0],
+        list[1],
+        list[2],
+        list[3],
+        "Group1Mode2",
+        "TopContainer",
+    ]);
+    let top = scene.panel(mode.unwrap());
+    assert!(top
+        .given
+        .blanks
+        .iter()
+        .any(|(name, value)| name == "title_token" && value == "#Gametype_CTF"));
+}
+
+#[test]
+fn friends_lists_fill_in_with_made_up_mercs() {
+    let menu = r#""x" {
+        "MainMenuOverride" { "fieldName" "MainMenuOverride" "wide" "f0" "tall" "480" }
+        "SteamFriendsList" { "ControlName" "CSteamFriendsListPanel" "fieldname" "SteamFriendsList"
+            "xpos" "10" "ypos" "10" "wide" "240" "tall" "70"
+            "columns_count" "2" "inset_x" "10" "inset_y" "5" "row_gap" "5" "column_gap" "10"
+            "friendpanel_kv" { "wide" "100" "tall" "20" }
+        }
+    }"#;
+    let friend = r#""x" {
+        "avatar" { "fieldName" "avatar" "xpos" "1" "ypos" "1" "wide" "o1" "tall" "f2" "proportionaltoparent" "1" }
+        "NameLabel" { "ControlName" "Label" "fieldName" "NameLabel" "labelText" "%name%" }
+    }"#;
+    let files = files(&[
+        ("resource/ui/mainmenuoverride.res", menu),
+        ("resource/ui/steamfriendpanel.res", friend),
+    ]);
+    let screen = Screen {
+        width: 640,
+        height: 480,
+    };
+    let scene = hud_layout::game::main_menu(&files, screen, &Options::default()).unwrap();
+    let list = scene
+        .find(&["MainMenuOverride", "SteamFriendsList"])
+        .unwrap();
+    let friends: Vec<_> = scene
+        .panels()
+        .filter(|(_, p)| p.parent == Some(list))
+        .map(|(id, p)| (id, p.rect))
+        .collect();
+    assert!(friends.len() >= 4);
+    // Two across, from the inset, with the gaps between.
+    assert_eq!((friends[0].1.x, friends[0].1.y), (10, 5));
+    assert_eq!((friends[1].1.x, friends[1].1.y), (10 + 100 + 10, 5));
+    assert_eq!((friends[2].1.x, friends[2].1.y), (10, 5 + 20 + 5));
+    assert_eq!((friends[0].1.width, friends[0].1.height), (100, 20));
+    let avatar = scene.child(friends[0].0, "avatar").unwrap();
+    assert!(scene.panel(avatar).given.picture.is_some());
+    assert_eq!(scene.panel(avatar).rect.height, 18);
+}

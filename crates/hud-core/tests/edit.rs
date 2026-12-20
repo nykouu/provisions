@@ -1034,6 +1034,7 @@ fn a_picture_can_take_over_from_a_model() {
         id: "team/menubg".into(),
         name: "x.png".into(),
         picture: Some(red().into()),
+        when: Default::default(),
     };
     hud.change(on, &change, "").unwrap();
     assert_eq!(shows(&hud, "MenuBG"), Some((whole, false)));
@@ -1162,4 +1163,75 @@ fn panels_that_share_a_file_change_together() {
     let view = look(&hud, true);
     let cart = view.elements.iter().find(|e| e.raw == "Bar").unwrap();
     assert_eq!(cart.shared.len(), 1);
+}
+
+#[test]
+fn image_buttons_swap_pictures_when_hovered_or_clicked() {
+    let files: Vec<_> = FILES
+        .iter()
+        .copied()
+        .chain([(
+            "tf/custom/Mine/resource/ui/mainmenuoverride.res",
+            "r { MainMenuOverride { wide f0 tall 480 }
+                Gear { ControlName CExImageButton xpos 10 ypos 10 wide 20 tall 20
+                    SubImage { image glyph_options wide 16 tall 16 } }
+                Plain { ControlName ImagePanel xpos 50 ypos 10 wide 20 tall 20 image glyph_x } }",
+        )])
+        .collect();
+    let folder = Folder::new("hover", &files);
+    let mut hud = mine(&folder);
+    let on = Request {
+        kind: Kind::MainMenu,
+        ..request(false)
+    };
+    let view = describe(&hud, on).unwrap();
+    let gear = find(&view, "Gear").id.clone();
+    let picture = |hud: &Hud, raw: &str| {
+        let view = describe(hud, on).unwrap();
+        let e = find(&view, raw);
+        e.picture.as_ref().map(|p| p.name.clone())
+    };
+    let setting = |hud: &Hud, key: &str| {
+        let view = describe(hud, on).unwrap();
+        find(&view, "Gear")
+            .settings
+            .iter()
+            .find(|s| s.key.eq_ignore_ascii_case(key))
+            .map(|s| s.value.clone())
+    };
+    let hover = Change::Picture {
+        id: gear.clone(),
+        name: "shiny.png".into(),
+        picture: Some(red().into()),
+        when: hud_core::edit::Moment::Hovered,
+    };
+    hud.change(on, &hover, "").unwrap();
+    let armed = setting(&hud, "image_armed").unwrap();
+    assert!(armed.contains("shiny"), "{armed}");
+    // It knows what to go back to once the pointer leaves.
+    assert_eq!(
+        setting(&hud, "image_default").as_deref(),
+        Some("glyph_options")
+    );
+    assert_eq!(picture(&hud, "SubImage").as_deref(), Some("glyph_options"));
+    // Taking it away leaves the button as it was.
+    let undo = Change::Picture {
+        id: gear,
+        name: String::new(),
+        picture: None,
+        when: hud_core::edit::Moment::Hovered,
+    };
+    hud.change(on, &undo, "").unwrap();
+    assert_eq!(setting(&hud, "image_armed").as_deref(), Some(""));
+    // A plain image doesn't notice the pointer.
+    let plain = Change::Picture {
+        id: find(&describe(&hud, on).unwrap(), "Plain").id.clone(),
+        name: "shiny.png".into(),
+        picture: Some(red().into()),
+        when: hud_core::edit::Moment::Clicked,
+    };
+    assert!(matches!(
+        hud.change(on, &plain, ""),
+        Err(ChangeError::NotAButton)
+    ));
 }
