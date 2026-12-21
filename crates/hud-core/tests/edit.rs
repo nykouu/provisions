@@ -1235,3 +1235,137 @@ fn image_buttons_swap_pictures_when_hovered_or_clicked() {
         Err(ChangeError::NotAButton)
     ));
 }
+
+#[test]
+fn copied_things_can_be_pasted_into_another_hud() {
+    let files: Vec<_> = FILES.iter().chain(OPEN).copied().collect();
+    let folder = Folder::new("paste", &files);
+    let from = mine(&folder);
+    let source = find(&look(&from, false), "AmmoInClip").clone();
+    let board =
+        hud_core::clipboard::copy(&from, request(false), std::slice::from_ref(&source.id)).unwrap();
+    assert!(!board.is_empty(), "{:?} {:?}", source.shown, source.text);
+    let game = Game::open(&folder.0).unwrap();
+    let mut into = Hud::default_for(game);
+    let (status, made) =
+        hud_core::clipboard::paste(&mut into, request(false), &board, "paste").unwrap();
+    assert!(status.unsaved && !made.is_empty());
+    let view = look(&into, false);
+    let pasted = view.elements.iter().find(|e| e.id == made[0]).unwrap();
+    assert!(pasted.added);
+    let said = |e: &Element| {
+        e.settings
+            .iter()
+            .find(|s| s.key.eq_ignore_ascii_case("labelText"))
+            .map(|s| s.value.clone())
+    };
+    assert_eq!(
+        said(pasted).as_deref(),
+        source.text.as_ref().map(|t| t.words.as_str())
+    );
+    // It lands where it was copied from, give or take the files' rounding.
+    for (x, y) in pasted.area.iter().zip(source.area) {
+        assert!((x - y).abs() <= 3, "{:?} {:?}", pasted.area, source.area);
+    }
+    // One undo takes it all out again.
+    into.undo();
+    assert!(!look(&into, false).elements.iter().any(|e| e.id == made[0]));
+}
+
+#[test]
+fn the_chat_box_can_be_changed() {
+    let chat = (
+        "tf/resource/ui/basechat.res",
+        "r { HudChat { ControlName EditablePanel xpos 10 ypos 275 wide 280 tall 120 }
+            ChatInputLine { ControlName EditablePanel xpos 10 ypos 395 wide 260 tall 2 }
+            HudChatHistory { ControlName RichText xpos 10 ypos 17 wide 260 tall 75 font Small } }",
+    );
+    let layout = (
+        "tf/scripts/hudlayout.res",
+        "r { HudChat { ControlName EditablePanel fieldName HudChat xpos 10 ypos 275 wide 320 tall 120 } }",
+    );
+    let files: Vec<_> = FILES[2..]
+        .iter()
+        .copied()
+        .chain([FILES[0], chat, layout])
+        .collect();
+    let folder = Folder::new("chat", &files);
+    let mut hud = mine(&folder);
+    let view = look(&hud, false);
+    let history = find(&view, "HudChatHistory");
+    assert!(history.shown && !history.locked);
+    // The line for typing only shows while someone types.
+    assert!(!find(&view, "ChatInputLine").shown);
+    let id = history.id.clone();
+    do_it(&mut hud, Change::Letters { id, pixels: 30.0 });
+    let view = look(&hud, false);
+    let line = view
+        .elements
+        .iter()
+        .find(|e| {
+            e.sample && e.parent.as_deref() == Some(find(&view, "HudChatHistory").id.as_str())
+        })
+        .unwrap();
+    assert_eq!(line.text.as_ref().unwrap().pixels, 30);
+}
+
+#[test]
+fn a_preview_can_play_animations_and_knows_how_buttons_change() {
+    let animation = (
+        "tf/scripts/hudanimations_tf.txt",
+        "event HudLowAmmoPulse { Animate AmmoInClip FgColor \"255 0 0 255\" Linear 0.0 0.2\n Animate AmmoInClip Alpha 0 Linear 0.2 0.3 }\nevent Elsewhere { Animate Nothing Alpha 0 Linear 0 1 }",
+    );
+    let files: Vec<_> = FILES.iter().copied().chain([animation]).collect();
+    let folder = Folder::new("animate", &files);
+    let hud = mine(&folder);
+    // Only the animations that touch this screen are offered.
+    let found = hud_core::view::animations(&hud, request(false)).unwrap();
+    assert_eq!(found, vec!["HudLowAmmoPulse".to_owned()]);
+    let motions = hud_core::view::animate(&hud, request(false), "HudLowAmmoPulse").unwrap();
+    let ammo = find(&look(&hud, false), "AmmoInClip").id.clone();
+    assert_eq!(motions.len(), 2);
+    assert!(motions.iter().all(|m| m.id == ammo));
+    assert_eq!(motions[0].property, "fg");
+    assert_eq!(motions[0].colour, Some([255, 0, 0, 255]));
+    assert_eq!(
+        (
+            motions[1].property.as_str(),
+            motions[1].start,
+            motions[1].duration
+        ),
+        ("alpha", 0.2, 0.3)
+    );
+}
+
+#[test]
+fn menu_copies_of_the_ways_to_play_go_where_the_real_ones_do() {
+    let files: Vec<_> = FILES
+        .iter()
+        .copied()
+        .chain([
+            (
+                "tf/custom/Mine/resource/ui/mainmenuoverride.res",
+                "r { MainMenuOverride { wide f0 tall 480 }
+                    FakeQuickPlayButton { ControlName EditablePanel xpos 10 ypos 10 wide 100 tall 20
+                        SubButton { ControlName CExImageButton wide 100 tall 20 } } }",
+            ),
+            (
+                "tf/custom/Mine/resource/gamemenu.res",
+                "m { FakeQuickPlayButton { label \"#MMenu_PlayMultiplayer\" command 0 } }",
+            ),
+            (
+                "tf/custom/Mine/resource/ui/matchmakingplaylist.res",
+                "r { CasualEntryButton { ControlName EditablePanel
+                    SubButton { ControlName CExImageButton labelText \"#MMenu_PlayMultiplayer\" command play_casual } } }",
+            ),
+        ])
+        .collect();
+    let folder = Folder::new("plays", &files);
+    let hud = mine(&folder);
+    let on = Request {
+        kind: Kind::MainMenu,
+        ..request(false)
+    };
+    let view = describe(&hud, on).unwrap();
+    assert_eq!(find(&view, "SubButton").goes, Some(Kind::CasualQueue));
+}

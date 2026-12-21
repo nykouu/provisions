@@ -78,11 +78,6 @@ pub(crate) const ITEMS: [&str; 12] = [
     "revolver",
 ];
 
-/// The qualities of the made-up items, by the end of the name of the border
-/// the game draws round each, three items at a time.
-pub(crate) const QUALITIES: [&str; 6] =
-    ["4", "Strange", "Vintage", "Unique", "Haunted", "Collectors"];
-
 /// Some chat: who, whether they're on RED, and what they said.
 pub(crate) const CHAT: [(&str, bool, &str); 3] = [
     ("Scout", false, ": gg"),

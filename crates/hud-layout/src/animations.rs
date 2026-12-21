@@ -18,6 +18,23 @@ pub struct Change {
     pub value: String,
 }
 
+/// The words that start a step of an event.
+const COMMANDS: [&str; 13] = [
+    "animate",
+    "runevent",
+    "firecommand",
+    "playsound",
+    "setvisible",
+    "stopevent",
+    "stoppanelanimations",
+    "setinputenabled",
+    "runeventchild",
+    "stopanimation",
+    "setfont",
+    "settexture",
+    "setstring",
+];
+
 /// The words of an animation file, with quotes taken off and comments left
 /// out.
 fn words(text: &str) -> Vec<String> {
@@ -78,31 +95,7 @@ fn steps(files: &dyn Files, event: &str) -> Option<Vec<Vec<String>>> {
                     .position(|w| w == "}")
                     .map_or(words.len(), |n| i + 3 + n);
                 // Each step starts with a command word.
-                let mut out: Vec<Vec<String>> = Vec::new();
-                for word in &words[i + 3..end] {
-                    let starts = [
-                        "animate",
-                        "runevent",
-                        "firecommand",
-                        "playsound",
-                        "setvisible",
-                        "stopevent",
-                        "stoppanelanimations",
-                        "setinputenabled",
-                        "runeventchild",
-                        "stopanimation",
-                        "setfont",
-                        "settexture",
-                        "setstring",
-                    ]
-                    .iter()
-                    .any(|c| word.eq_ignore_ascii_case(c));
-                    match out.last_mut() {
-                        Some(step) if !starts => step.push(word.clone()),
-                        _ => out.push(vec![word.clone()]),
-                    }
-                }
-                return Some(out);
+                return Some(split(&words[i + 3..end]));
             }
             i += 1;
         }
@@ -152,6 +145,180 @@ fn follow(files: &dyn Files, event: &str, out: &mut Vec<Change>, depth: u8) {
     }
 }
 
+/// One timed change in an animation, as a preview plays it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    /// The panel's name.
+    pub panel: String,
+    /// The property, such as `xpos` or `alpha`, in lower case. Showing or
+    /// hiding is `visible`.
+    pub property: String,
+    /// What it becomes, as written.
+    pub value: String,
+    /// How it gets there: `linear`, `accel`, `deaccel`, `spline`, `pulse`,
+    /// `flicker`, `gain`, `bias` or `bounce`, in lower case.
+    pub curve: String,
+    /// The curve's own number, such as how fast a pulse is.
+    pub param: f32,
+    /// When it starts, in seconds from the start of the event.
+    pub start: f32,
+    /// How long it takes, in seconds.
+    pub duration: f32,
+}
+
+/// Every event in the animation files, read once: the first by each name
+/// wins, as in the game.
+pub struct Library {
+    events: Vec<(String, Vec<Vec<String>>)>,
+    by_name: std::collections::HashMap<String, usize>,
+}
+
+impl Library {
+    /// Reads all the animation files.
+    pub fn read(files: &dyn Files) -> Self {
+        let mut library = Self {
+            events: Vec::new(),
+            by_name: std::collections::HashMap::new(),
+        };
+        for file in files_in_order(files) {
+            let Some(bytes) = files.read(&file) else {
+                continue;
+            };
+            let words = words(&String::from_utf8_lossy(&bytes));
+            let mut i = 0;
+            while i + 2 < words.len() {
+                if words[i].eq_ignore_ascii_case("event") && words[i + 2] == "{" {
+                    let end = words[i + 3..]
+                        .iter()
+                        .position(|w| w == "}")
+                        .map_or(words.len(), |n| i + 3 + n);
+                    let key = words[i + 1].to_ascii_lowercase();
+                    if !library.by_name.contains_key(&key) {
+                        library.by_name.insert(key, library.events.len());
+                        library
+                            .events
+                            .push((words[i + 1].clone(), split(&words[i + 3..end])));
+                    }
+                    i = end;
+                }
+                i += 1;
+            }
+        }
+        library
+    }
+
+    /// The names of every event.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.events.iter().map(|(name, _)| name.as_str())
+    }
+
+    fn steps(&self, event: &str) -> &[Vec<String>] {
+        self.by_name
+            .get(&event.to_ascii_lowercase())
+            .map_or(&[], |&i| &self.events[i].1)
+    }
+
+    /// Everything an event does over time, following the events it runs.
+    pub fn timeline(&self, event: &str) -> Vec<Step> {
+        let mut out = Vec::new();
+        self.play(event, 0.0, &mut out, 0);
+        out.sort_by(|a, b| a.start.total_cmp(&b.start));
+        out
+    }
+
+    /// The panels an event changes, following the events it runs.
+    pub fn panels(&self, event: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for step in self.timeline(event) {
+            if !out.iter().any(|p| p.eq_ignore_ascii_case(&step.panel)) {
+                out.push(step.panel);
+            }
+        }
+        out
+    }
+
+    fn play(&self, event: &str, offset: f32, out: &mut Vec<Step>, depth: u8) {
+        if depth > 6 {
+            return;
+        }
+        play_steps(self, self.steps(event), offset, out, depth);
+    }
+}
+
+/// Splits an event's words into steps, each starting with a command.
+fn split(words: &[String]) -> Vec<Vec<String>> {
+    let mut out: Vec<Vec<String>> = Vec::new();
+    for word in words {
+        let starts = COMMANDS.iter().any(|c| word.eq_ignore_ascii_case(c));
+        match out.last_mut() {
+            Some(step) if !starts => step.push(word.clone()),
+            _ => out.push(vec![word.clone()]),
+        }
+    }
+    out
+}
+
+/// Everything an event does over time, following the events it runs.
+pub fn timeline(files: &dyn Files, event: &str) -> Vec<Step> {
+    Library::read(files).timeline(event)
+}
+
+fn play_steps(
+    library: &Library,
+    steps: &[Vec<String>],
+    offset: f32,
+    out: &mut Vec<Step>,
+    depth: u8,
+) {
+    let number = |text: &str| text.trim().parse::<f32>().unwrap_or(0.0);
+    for step in steps {
+        let command = step[0].to_ascii_lowercase();
+        match (command.as_str(), &step[1..]) {
+            ("animate", [panel, property, value, curve, rest @ ..]) => {
+                let curve = curve.to_ascii_lowercase();
+                // A few curves take a number of their own first.
+                let takes = ["pulse", "flicker", "gain", "bias"].contains(&curve.as_str());
+                let (param, times) = if takes {
+                    (
+                        rest.first().map_or(0.0, |p| number(p)),
+                        rest.get(1..).unwrap_or_default(),
+                    )
+                } else {
+                    (0.0, rest)
+                };
+                out.push(Step {
+                    panel: panel.clone(),
+                    property: property.to_ascii_lowercase(),
+                    value: value.clone(),
+                    curve,
+                    param,
+                    start: offset + times.first().map_or(0.0, |t| number(t)),
+                    duration: times.get(1).map_or(0.0, |t| number(t)),
+                });
+            }
+            ("setvisible", [panel, value, rest @ ..]) => out.push(Step {
+                panel: panel.clone(),
+                property: "visible".to_owned(),
+                value: value.clone(),
+                curve: "linear".to_owned(),
+                param: 0.0,
+                start: offset + rest.first().map_or(0.0, |t| number(t)),
+                duration: 0.0,
+            }),
+            ("runevent", [name, rest @ ..]) => {
+                let delay = rest.first().map_or(0.0, |t| number(t));
+                library.play(name, offset + delay, out, depth + 1);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The names of every event, from all the animation files.
+pub fn events(files: &dyn Files) -> Vec<String> {
+    Library::read(files).names().map(str::to_owned).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,6 +331,26 @@ mod tests {
                 .find(|(p, _)| *p == path)
                 .map(|(_, t)| t.as_bytes().to_vec())
         }
+    }
+
+    #[test]
+    fn a_timeline_follows_events_it_runs_after_their_delay() {
+        let files = Fake(vec![(
+            "scripts/hudanimations_tf.txt",
+            "event Hurt { Animate Health Alpha 0 Linear 0 0.5\n RunEvent Glow 1.0 }\nevent Glow { Animate Health FgColor \"255 0 0 255\" Pulse 4 0.25 0.5 }",
+        )]);
+        let steps = timeline(&files, "hurt");
+        assert_eq!(steps.len(), 2);
+        assert_eq!(
+            (steps[0].property.as_str(), steps[0].duration),
+            ("alpha", 0.5)
+        );
+        assert_eq!(steps[1].curve, "pulse");
+        assert_eq!(
+            (steps[1].param, steps[1].start, steps[1].duration),
+            (4.0, 1.25, 0.5)
+        );
+        assert_eq!(events(&files), vec!["Hurt".to_owned(), "Glow".to_owned()]);
     }
 
     #[test]

@@ -20,6 +20,8 @@ const MAIN_HUD: &[Made] = &[
         "resource/ui/hudplayerhealth.res",
     ),
     (&[], "HudWeaponAmmo", "resource/ui/hudammoweapons.res"),
+    // The chat box's history and the line for typing.
+    (&[], "HudChat", "resource/ui/basechat.res"),
     (&[], "HudMedicCharge", "resource/ui/hudmediccharge.res"),
     (&[], "HudMatchStatus", "resource/ui/hudmatchstatus.res"),
     (
@@ -245,16 +247,68 @@ fn loadout_labels(scene: &mut Scene) {
     }
 }
 
-/// The names on each window's tabs, as the game's code gives them.
-const TABS: &[(&str, &[&str])] = &[
-    ("character_info", &["#Loadout", "#Stats"]),
+/// The classes along the items screen, in the order the game puts them.
+const CLASSES: [&str; 9] = [
+    "scout",
+    "soldier",
+    "pyro",
+    "demoman",
+    "heavyweapons",
+    "engineer",
+    "medic",
+    "sniper",
+    "spy",
+];
+
+/// The game lines the class pictures up in a row across the middle of the
+/// items screen, all at their smallest while no pointer is over them. Their
+/// own files' places are ignored.
+fn class_row(scene: &mut Scene) {
+    let pages: Vec<PanelId> = scene
+        .panels()
+        .filter(|(_, p)| p.setting("class_ypos").is_some())
+        .map(|(id, _)| id)
+        .collect();
+    let scale = scene.scale();
+    for page in pages {
+        let number =
+            |key: &str| scale.to_pixels(scene.panel(page).setting(key).map_or(0, units::whole));
+        let [top, gap, width, height] = [
+            "class_ypos",
+            "class_xdelta",
+            "class_wide_min",
+            "class_tall_min",
+        ]
+        .map(number);
+        let count = CLASSES.len() as i32;
+        let left = (scene.panel(page).rect.width - (width * count + gap * (count - 1))) / 2;
+        for (i, name) in CLASSES.iter().enumerate() {
+            if let Some(button) = scene.child(page, name) {
+                let x = left + (width + gap) * i as i32;
+                scene.fix(button, x, top);
+                scene.resize(button, width, height);
+            }
+        }
+    }
+}
+
+/// The names on each window's tabs, as the game's code gives them, and the
+/// page each one opens.
+const TABS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "character_info",
+        &[
+            ("#Loadout", "CharInfoLoadoutSubPanel"),
+            ("#Stats", "TFStatsSummary"),
+        ],
+    ),
     (
         "store_panel",
         &[
-            "#Store_Home",
-            "#Store_Items",
-            "#Store_Bundles",
-            "#Store_Maps",
+            ("#Store_Home", "StorePage"),
+            ("#Store_Items", ""),
+            ("#Store_Bundles", ""),
+            ("#Store_Maps", ""),
         ],
     ),
 ];
@@ -293,8 +347,13 @@ fn sheet_tabs(scene: &mut Scene, files: &dyn Files, options: &Options, window: P
         .and_then(|font| font_tall(files, options, font))
         .map_or(30, |tall| scale.to_pixels(tall));
     let mut x = indent;
-    for (i, title) in titles.iter().enumerate() {
-        let open = i == 0;
+    // The tab whose page is there is the one open.
+    let shown = titles
+        .iter()
+        .position(|(_, page)| !page.is_empty() && scene.child(window, page).is_some())
+        .unwrap_or(0);
+    for (i, (title, _)) in titles.iter().enumerate() {
+        let open = i == shown;
         let words = title
             .strip_prefix('#')
             .map_or(title.len(), |token| token.len().min(8));
@@ -415,6 +474,12 @@ pub fn main_hud_with(
     let layout = merge::load(files, "scripts/hudlayout.res", options)?;
     scene.apply(Scene::ROOT, layout);
     make(&mut scene, files, options, MAIN_HUD);
+    // The line for typing and its button only show while someone types.
+    for part in ["ChatInputLine", "ChatFiltersButton"] {
+        if let Some(id) = scene.find(&["HudChat", part]) {
+            scene.panel_mut(id).visible = false;
+        }
+    }
     if let Some(file) = objective {
         if let Ok(layout) = merge::load(files, file, options) {
             let [parent @ .., name] = DESTRUCTION else {
@@ -613,6 +678,21 @@ pub const ITEMS: Page = Page {
     grid: None,
     animations: &[],
 };
+/// A player's own numbers, on the second tab of the items screen.
+pub const STATS: Page = Page {
+    host: "character_info",
+    in_layout: false,
+    file: "resource/ui/charinfopanel.res",
+    inside: &[(
+        &["character_info"],
+        "TFStatsSummary",
+        "resource/ui/statsummary_embedded.res",
+    )],
+    opened: &[&["character_info", "TFStatsSummary"]],
+    closed: &[],
+    grid: None,
+    animations: &[],
+};
 /// What one class has on.
 pub const CLASS_LOADOUT: Page = Page {
     host: "character_info",
@@ -624,6 +704,15 @@ pub const CLASS_LOADOUT: Page = Page {
             ITEMS_PAGE,
             "class_loadout_panel",
             "resource/ui/classloadoutpanel.res",
+        ),
+        (
+            &[
+                "character_info",
+                "CharInfoLoadoutSubPanel",
+                "class_loadout_panel",
+            ],
+            "loadout_preset_panel",
+            "resource/ui/loadoutpresetpanel.res",
         ),
     ],
     opened: &[
@@ -1031,17 +1120,6 @@ pub const ADVANCED_OPTIONS: Page = Page {
     grid: None,
     animations: &[],
 };
-/// The achievements list.
-pub const ACHIEVEMENTS: Page = Page {
-    host: "AchievementsDialog",
-    in_layout: false,
-    file: "resource/ui/achievementsdialog.res",
-    inside: &[],
-    opened: &[],
-    closed: &[],
-    grid: None,
-    animations: &[],
-};
 /// Trading with someone.
 pub const TRADING: Page = Page {
     host: "trading_panel",
@@ -1081,10 +1159,11 @@ pub const CONTRACTS: Page = Page {
     in_layout: false,
     file: "resource/ui/econ/questmappanel.res",
     inside: &[],
-    opened: &[],
-    closed: &[],
+    opened: &[&["QuestMap"]],
+    // A player who has been through the introduction sees the map.
+    closed: &[&["QuestMap", "MainContainer", "MapAreaPanel", "Introduction"]],
     grid: None,
-    animations: &[],
+    animations: &["QuestMap_Start", "QuestMap_MapLoaded"],
 };
 impl Page {
     /// Puts the screen together.
@@ -1095,6 +1174,17 @@ impl Page {
         options: &Options,
     ) -> Result<Scene, NotFound> {
         let mut scene = Scene::new(screen);
+        self.build_into(&mut scene, files, options)?;
+        Ok(scene)
+    }
+
+    /// Puts the screen together on top of what's already there.
+    fn build_into(
+        &self,
+        scene: &mut Scene,
+        files: &dyn Files,
+        options: &Options,
+    ) -> Result<(), NotFound> {
         if self.in_layout {
             let mut layout = merge::load(files, "scripts/hudlayout.res", options)?;
             // The rest of the HUD isn't part of this.
@@ -1110,8 +1200,26 @@ impl Page {
             host
         });
         scene.apply(host, layout);
-        make(&mut scene, files, options, self.inside);
-        loadout_labels(&mut scene);
+        make(scene, files, options, self.inside);
+        loadout_labels(scene);
+        class_row(scene);
+        let board = scene
+            .panels()
+            .find(|(_, p)| {
+                p.control
+                    .as_deref()
+                    .is_some_and(|c| c.eq_ignore_ascii_case("CTFClientScoreBoardDialog"))
+            })
+            .map(|(id, _)| id);
+        if let Some(board) = board {
+            scoreboard_players(scene, files, options, board);
+        }
+        if let Some(map) = scene.find(&["QuestMap", "MainContainer", "MapAreaPanel"]) {
+            contracker_map(scene, files, options, map);
+        }
+        if let Some(stats) = scene.find(&["character_info", "TFStatsSummary"]) {
+            stats_parts(scene, files, options, stats);
+        }
         for path in self.opened {
             if let Some(panel) = scene.find(path) {
                 scene.show(panel);
@@ -1123,13 +1231,16 @@ impl Page {
             }
         }
         for event in self.animations {
-            settle(&mut scene, files, event);
+            settle(scene, files, event);
         }
         if let Some((path, grid)) = self.grid {
             if let Some(host) = scene.find(path) {
-                lay_out(&mut scene, host, grid);
+                lay_out(scene, host, grid);
                 if grid == Grid::Backpack {
-                    backpack_parts(&mut scene, host);
+                    backpack_parts(scene, host);
+                }
+                if grid == Grid::Loadout {
+                    loadout_parts(scene, host);
                 }
             }
         }
@@ -1137,13 +1248,25 @@ impl Page {
         if let Some(card) = scene.child(host, "playerpanels_kv") {
             let number = |key| scene.panel(host).setting(key).map_or(0, units::whole);
             let scale = scene.scale();
-            let x = screen.width / 2 + scale.to_pixels(number("team1_player_base_offset_x"));
+            let x = scene.panel(Scene::ROOT).rect.width / 2
+                + scale.to_pixels(number("team1_player_base_offset_x"));
             let y = scale.to_pixels(number("team1_player_base_y"));
             scene.fix(card, x, y);
             scene.show(card);
         }
-        Ok(scene)
+        Ok(())
     }
+}
+
+/// The Contracker, open over the main menu.
+pub fn contracts(files: &dyn Files, screen: Screen, options: &Options) -> Result<Scene, NotFound> {
+    let mut scene = main_menu(files, screen, options)?;
+    // The bar along the top goes away while it's open.
+    if let Some(bar) = scene.child(Scene::ROOT, "MMDashboard") {
+        scene.panel_mut(bar).visible = false;
+    }
+    CONTRACTS.build_into(&mut scene, files, options)?;
+    Ok(scene)
 }
 
 /// How many pages of items the made-up backpack has.
@@ -1211,6 +1334,723 @@ fn backpack_parts(scene: &mut Scene, host: PanelId) {
     }
 }
 
+/// What a class's loadout page shows that its code decides: which class it
+/// is, the buttons for its pages and team, the four sets of items, and what
+/// its items do. Its taunts page is closed.
+fn loadout_parts(scene: &mut Scene, host: PanelId) {
+    let scale = scene.scale();
+    scene
+        .panel_mut(host)
+        .given
+        .blanks
+        .push(("loadoutclass".to_owned(), "#TF_Scout".to_owned()));
+    for name in ["TauntCaratLabel", "TauntLabel", "TauntHintLabel"] {
+        if let Some(label) = scene.child(host, name) {
+            scene.panel_mut(label).visible = false;
+        }
+    }
+    if let Some(label) = scene.child(host, "PassiveAttribsLabel") {
+        let panel = scene.panel_mut(label);
+        panel.visible = true;
+        panel.given.words = Some("Current on-wearer attributes:\nNone".to_owned());
+    }
+    let Some(slot) = scene.child(host, "modelpanels_kv") else {
+        return;
+    };
+    let first = scene.panel(slot).rect;
+    // The page buttons go down beside the first column of items, then one
+    // for each team, which only the code makes.
+    let side = scale.to_pixels(25);
+    let step = side + scale.to_pixels(2);
+    let x = first.x + first.width + scale.to_pixels(4) - 1;
+    let buttons = [
+        ("CharacterLoadoutButton", None),
+        ("TauntLoadoutButton", None),
+        ("RedTeamButton", Some(("R", "HUDRedTeamSolid"))),
+        ("BlueTeamButton", Some(("B", "HUDBlueTeamSolid"))),
+    ];
+    for (i, (name, made)) in buttons.into_iter().enumerate() {
+        let button = match made {
+            None => match scene.child(host, name) {
+                Some(button) => button,
+                None => continue,
+            },
+            Some((letter, colour)) => {
+                let button = scene.add_panel(host, name);
+                let panel = scene.panel_mut(button);
+                panel.control = Some("CExButton".to_owned());
+                panel.given.words = Some(letter.to_owned());
+                panel.given.font = Some("HudFontMediumBold".to_owned());
+                panel.given.colour = Some(colour.to_owned());
+                panel.given.paint = Some("Button.BgColor".to_owned());
+                button
+            }
+        };
+        scene.hold(
+            button,
+            Rect {
+                x,
+                y: first.y + step * i as i32,
+                width: side,
+                height: side,
+            },
+        );
+        scene.panel_mut(button).visible = true;
+    }
+    // The items page is the one open.
+    if let Some(button) = scene.child(host, "CharacterLoadoutButton") {
+        scene.panel_mut(button).given.paint = Some("Econ.Button.PresetDefaultColorBg".to_owned());
+    }
+    preset_buttons(scene, host, first.y);
+}
+
+/// The buttons for a class's four sets of items, side by side in the middle
+/// of the page, with the first set in use.
+fn preset_buttons(scene: &mut Scene, host: PanelId, y: i32) {
+    let Some(presets) = scene.child(host, "loadout_preset_panel") else {
+        return;
+    };
+    let Some(template) = scene.inner_layout(presets, "presetbutton_kv") else {
+        return;
+    };
+    let scale = scene.scale();
+    let screen = scene.panel(Scene::ROOT).rect.width;
+    let wide = scene.panel(presets).rect.width;
+    scene.fix(presets, (screen - wide) / 2, y);
+    // Gaps between them are measured across the screen, not down it.
+    let gap = (2.0 * screen as f32 / 640.0) as i32;
+    for i in 0..4 {
+        let button = scene.add_panel(presets, &format!("LoadPresetButton{i}"));
+        scene.apply_as(button, template.clone(), "presetbutton_kv");
+        let size = scene.panel(button).rect;
+        let (width, height) = if size.width > 0 {
+            (size.width, size.height)
+        } else {
+            (scale.to_pixels(25), scale.to_pixels(25))
+        };
+        let start = (wide - 4 * (width + gap)) / 2;
+        scene.hold(
+            button,
+            Rect {
+                x: start + i * (width + gap),
+                y: 0,
+                width,
+                height,
+            },
+        );
+        let panel = scene.panel_mut(button);
+        panel.visible = true;
+        panel.control = Some("CExButton".to_owned());
+        panel.given.words = Some(format!("#TF_ItemPresetName{i}"));
+        let loaded = i == 0;
+        panel.given.paint = Some(
+            if loaded {
+                "Econ.Button.PresetDefaultColorBg"
+            } else {
+                "Button.BgColor"
+            }
+            .to_owned(),
+        );
+        panel.given.colour = Some(
+            if loaded {
+                "Econ.Button.PresetDefaultColorFg"
+            } else {
+                "Button.TextColor"
+            }
+            .to_owned(),
+        );
+    }
+}
+
+/// Made-up numbers for the stats page, one row for each class: the most
+/// points in a life, and seconds played.
+const STATS_SAMPLE: [(&str, i32, i32); 9] = [
+    ("#TF_Class_Name_Scout", 38, 41_220),
+    ("#TF_Class_Name_Soldier", 52, 96_310),
+    ("#TF_Class_Name_Pyro", 31, 22_870),
+    ("#TF_Class_Name_Demoman", 44, 58_400),
+    ("#TF_Class_Name_HWGuy", 36, 30_090),
+    ("#TF_Class_Name_Engineer", 61, 47_760),
+    ("#TF_Class_Name_Medic", 73, 120_540),
+    ("#TF_Class_Name_Sniper", 29, 18_330),
+    ("#TF_Class_Name_Spy", 34, 26_910),
+];
+
+/// The records the stats page lists for any class, with made-up values.
+const RECORDS: [(&str, &str); 15] = [
+    ("#TF_ClassRecord_MostPoints", "73"),
+    ("#TF_ClassRecord_MostKills", "41"),
+    ("#TF_ClassRecord_MostAssists", "38"),
+    ("#TF_ClassRecord_MostCaptures", "6"),
+    ("#TF_ClassRecord_MostDefenses", "12"),
+    ("#TF_ClassRecord_MostDamage", "9840"),
+    ("#TF_ClassRecord_MostDestruction", "9"),
+    ("#TF_ClassRecord_MostDominations", "4"),
+    ("#TF_ClassRecord_LongestLife", "14:52"),
+    ("#TF_ClassRecord_MostHealing", "11320"),
+    ("#TF_ClassRecord_MostInvulns", "8"),
+    ("#TF_ClassRecord_MostSentryKills", "27"),
+    ("#TF_ClassRecord_MostTeleports", "33"),
+    ("#TF_ClassRecord_MostHeadshots", "19"),
+    ("#TF_ClassRecord_MostBackstabs", "15"),
+];
+
+/// Time played, the way the stats page writes it.
+fn clock(seconds: i32) -> String {
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+/// What the stats page's code fills in: the class names, two bar charts
+/// with their numbers beside each bar, and a list of records. It's the
+/// version with lists to choose what's shown.
+fn stats_parts(scene: &mut Scene, files: &dyn Files, options: &Options, host: PanelId) {
+    let scale = scene.scale();
+    let Some(data) = scene.child(host, "StatData") else {
+        return;
+    };
+    for (name, shown) in [
+        ("NonInteractiveHeaders", false),
+        ("InteractiveHeaders", true),
+    ] {
+        if let Some(headers) = scene.child(data, name) {
+            scene.panel_mut(headers).visible = shown;
+        }
+    }
+    if let Some(headers) = scene.child(data, "InteractiveHeaders") {
+        for (list, first) in [
+            ("BarChartComboA", "#StatSummary_StatTitle_MostPoints"),
+            ("BarChartComboB", "#StatSummary_StatTitle_TotalPlaytime"),
+            ("ClassCombo", "#StatSummary_Label_AsAnyClass"),
+        ] {
+            if let Some(list) = scene.child(headers, list) {
+                scene.panel_mut(list).given.words = Some(first.to_owned());
+            }
+        }
+    }
+    let mut blanks = Vec::new();
+    let mut talls: std::collections::HashMap<String, i32> = std::collections::HashMap::new();
+    let most = STATS_SAMPLE.iter().map(|s| s.1).max().unwrap_or(1).max(1);
+    let longest = STATS_SAMPLE.iter().map(|s| s.2).max().unwrap_or(1).max(1);
+    // How long the numbers are, guessed from their font.
+    let spacing = scale.to_pixels(4).max(4);
+    for (i, &(class, points, seconds)) in STATS_SAMPLE.iter().enumerate() {
+        let n = i + 1;
+        blanks.push((format!("class{n}"), class.to_owned()));
+        for (side, value, max, words) in [
+            ("A", points, most, points.to_string()),
+            ("B", seconds, longest, clock(seconds)),
+        ] {
+            let (Some(bar), Some(label)) = (
+                scene.child(data, &format!("ClassBar{n}{side}")),
+                scene.child(data, &format!("ClassBarLabel{n}{side}")),
+            ) else {
+                continue;
+            };
+            let full = scene.panel(bar).rect;
+            let width = ((value as f32 / max as f32) * full.width as f32).max(1.0) as i32;
+            // Reading the scheme is slow, so each font is looked up once.
+            let font = scene
+                .panel(label)
+                .setting("font")
+                .unwrap_or_default()
+                .to_owned();
+            let tall = *talls
+                .entry(font.clone())
+                .or_insert_with(|| font_tall(files, options, &font).unwrap_or(10));
+            let letters = (words.len() as f32 * tall as f32 * 0.55) as i32;
+            let label_y = scene.panel(label).rect.y;
+            let fits = width + letters + spacing <= full.width;
+            let (bar_x, label_x) = if side == "B" {
+                let x = full.x;
+                (
+                    x,
+                    if fits {
+                        x + width + spacing
+                    } else {
+                        x + width - letters - spacing
+                    },
+                )
+            } else {
+                let x = full.x + full.width - width;
+                (
+                    x,
+                    if fits {
+                        x - letters - spacing
+                    } else {
+                        x + spacing
+                    },
+                )
+            };
+            scene.hold(
+                bar,
+                Rect {
+                    x: bar_x,
+                    y: full.y,
+                    width,
+                    height: full.height,
+                },
+            );
+            scene.fix(label, label_x, label_y);
+            blanks.push((format!("classbarlabel{n}{side}"), words));
+        }
+    }
+    for (i, (label, value)) in RECORDS.iter().enumerate() {
+        let n = i + 1;
+        blanks.push((format!("classrecord{n}label"), (*label).to_owned()));
+        blanks.push((format!("classrecord{n}value"), (*value).to_owned()));
+    }
+    blanks.push(("tiptext".to_owned(), "#Tip_1_1".to_owned()));
+    scene.panel_mut(host).given.blanks.extend(blanks);
+}
+
+/// The top of the Contracker's map, which the game's code fills in: its
+/// background, its name, and a link to each area under it. Where the links
+/// go comes from the game's list of areas, in units across from the middle
+/// of the screen and down from its top.
+const CONTRACKER_LINKS: [(&str, i32, i32, i32, i32); 2] = [
+    ("mercenary_park", -119, 198, 108, 0),
+    ("pyroland", 56, 198, 18, 0),
+];
+
+fn contracker_map(scene: &mut Scene, files: &dyn Files, options: &Options, map: PanelId) {
+    let Ok(layout) = merge::load(
+        files,
+        "resource/ui/quests/cyoa/regions/region_overworld.res",
+        options,
+    ) else {
+        return;
+    };
+    // The code makes these before reading the file.
+    let region = scene.add_panel(map, "Region");
+    let zoom = scene.add_panel(region, "ZoomPanel");
+    scene.add_panel(zoom, "PathsPanel");
+    scene.apply(region, layout);
+    scene.panel_mut(region).visible = true;
+    scene
+        .panel_mut(region)
+        .given
+        .blanks
+        .push(("region_name".to_owned(), ".\\root".to_owned()));
+    // The name lights up once the map has zoomed in.
+    if let Some(name) = scene.child(region, "RegionName") {
+        scene.panel_mut(name).given.colour = Some("QuestMap_ActiveOrange".to_owned());
+    }
+    // The area's own pictures are drawn zoomed in, about the middle.
+    let factor = scene
+        .panel(zoom)
+        .setting("zoom")
+        .and_then(|z| z.trim().parse::<f32>().ok())
+        .unwrap_or(1.0);
+    let pictures: Vec<PanelId> = scene
+        .panels()
+        .filter(|(_, p)| p.parent == Some(zoom) && p.control.is_some())
+        .map(|(id, _)| id)
+        .collect();
+    let area = scene.panel(zoom).rect;
+    let (cx, cy) = (area.width as f32 / 2.0, area.height as f32 / 2.0);
+    for id in pictures {
+        let r = scene.panel(id).rect;
+        let (w, h) = (r.width as f32 * factor, r.height as f32 * factor);
+        let mx = cx + (r.x as f32 + r.width as f32 / 2.0 - cx) * factor;
+        let my = cy + (r.y as f32 + r.height as f32 / 2.0 - cy) * factor;
+        scene.hold(
+            id,
+            Rect {
+                x: (mx - w / 2.0) as i32,
+                y: (my - h / 2.0) as i32,
+                width: w as i32,
+                height: h as i32,
+            },
+        );
+    }
+    // The code draws a faint grid behind it all, as zoomed in as the
+    // pictures and lined up on the middle.
+    if let Some(paths) = scene.child(zoom, "PathsPanel") {
+        let (w, h) = (area.width as f32, area.height as f32);
+        let span = w / 30.0 * factor;
+        let thick = 2;
+        let mut lines = Vec::new();
+        if span >= 4.0 {
+            let first = (w / 2.0) % span;
+            let mut x = first;
+            while x < w {
+                lines.push(Rect {
+                    x: x as i32 - thick / 2,
+                    y: 0,
+                    width: thick,
+                    height: area.height,
+                });
+                x += span;
+            }
+            let top = h / 2.0 - h * factor / 2.0;
+            let mut y = top.rem_euclid(span);
+            while y < h {
+                lines.push(Rect {
+                    x: 0,
+                    y: y as i32 - thick / 2,
+                    width: area.width,
+                    height: thick,
+                });
+                y += span;
+            }
+        }
+        for (i, rect) in lines.into_iter().enumerate() {
+            let line = scene.add_panel(paths, &format!("GridLine{i}"));
+            scene.hold(line, rect);
+            scene.panel_mut(line).given.fill = Some([255, 255, 255, 10]);
+        }
+    }
+    // There's nowhere further out to go back to.
+    if let Some(back) = scene.child(region, "ReturnButton") {
+        scene.panel_mut(back).visible = false;
+    }
+    // The map is the page open, so its button is lit.
+    if let Some(container) = scene.panel(map).parent {
+        if let Some(button) = scene.child(container, "MapButton") {
+            let lit = scene
+                .panel(button)
+                .setting("image_selected")
+                .map(str::to_owned);
+            if let (Some(lit), Some(picture)) = (lit, scene.child(button, "SubImage")) {
+                scene.panel_mut(picture).given.picture = Some(lit);
+            }
+        }
+    }
+    // Stars only count in some areas.
+    if let Some(status) = scene.child(map, "GlobalStatus") {
+        for part in [
+            "StarsAvailableTooltip",
+            "AvailableStarsImage",
+            "AvailableStarsLabel",
+            "TotalStarsTooltip",
+            "TotalStarsImage",
+            "TotalStarsLabel",
+        ] {
+            if let Some(id) = scene.child(status, part) {
+                scene.panel_mut(id).visible = false;
+            }
+        }
+        scene
+            .panel_mut(status)
+            .given
+            .blanks
+            .push(("reward_credits".to_owned(), ": 0".to_owned()));
+    }
+    let Ok(link_layout) = merge::load(
+        files,
+        "resource/ui/quests/cyoa/questmapregionlink.res",
+        options,
+    ) else {
+        return;
+    };
+    let scale = scene.scale();
+    let screen = scene.panel(Scene::ROOT).rect.width;
+    let inside = scene.screen_rect(zoom);
+    for (i, &(name, across, down, done, open)) in CONTRACKER_LINKS.iter().enumerate() {
+        let link = scene.add_panel(zoom, &format!("Link{i}"));
+        scene.apply_as(link, link_layout.clone(), "Link");
+        let x = screen / 2 + scale.to_pixels(across) - inside.x;
+        let y = scale.to_pixels(down) - inside.y;
+        scene.fix(link, x, y);
+        let panel = scene.panel_mut(link);
+        panel.visible = true;
+        panel.given.blanks.extend([
+            ("link_region_name".to_owned(), name.to_owned()),
+            ("completed".to_owned(), format!("Completed: {done}")),
+            ("available".to_owned(), format!("Available: {open}")),
+        ]);
+        // Only an area with a contract on the go says so, and only one
+        // with contracts to start is lit up.
+        if let Some(active) = scene.child(link, "ActiveLabel") {
+            scene.panel_mut(active).visible = false;
+        }
+        // The line under the name is as long as the name, but no shorter
+        // than 80 units. The name's width is guessed from its font.
+        if let Some(line) = scene.child(link, "WhiteLine") {
+            let tall = scene
+                .child(link, "LinkRegionNameButton")
+                .and_then(|b| scene.panel(b).setting("font").map(str::to_owned))
+                .and_then(|font| font_tall(files, options, &font))
+                .unwrap_or(10);
+            let letters = name.len() as f32 * tall as f32 * 0.62;
+            let width = scale.to_pixels((letters.round() as i32).max(80));
+            let height = scene.panel(line).rect.height;
+            scene.resize(line, width, height);
+        }
+        if let Some(icon) = scene.child(link, "RegionIcon") {
+            let colour = if open > 0 {
+                "QuestMap_ActiveOrange"
+            } else {
+                "QuestMap_InactiveGrey"
+            };
+            scene.panel_mut(icon).given.tint = Some(colour.to_owned());
+        }
+    }
+}
+
+/// Made-up players for the scoreboard: name, class, score, and how good
+/// their connection is, from 0 (best) to 3. Each team is sorted by score.
+const BLU_PLAYERS: [(&str, &str, i32, usize); 12] = [
+    ("Jeremy", "scout", 41, 0),
+    ("Jane Doe", "soldier", 37, 1),
+    ("Dell Conagher", "engineer", 33, 0),
+    ("Mikhail", "heavy", 29, 1),
+    ("Ludwig", "medic", 27, 0),
+    ("Mundy", "sniper", 22, 2),
+    ("Tavish DeGroot", "demo", 18, 0),
+    ("Mr. Mumbles", "pyro", 15, 1),
+    ("Gentleman Spy", "spy", 12, 3),
+    ("Saxton Hale", "soldier", 9, 0),
+    ("Merasmus", "demo", 6, 2),
+    ("Miss Pauling", "scout", 3, 1),
+];
+const RED_PLAYERS: [(&str, &str, i32, usize); 12] = [
+    ("Gray Mann", "spy", 44, 1),
+    ("Blutarch", "soldier", 35, 0),
+    ("Redmond", "heavy", 31, 0),
+    ("Zepheniah", "engineer", 28, 2),
+    ("Bidwell", "medic", 24, 0),
+    ("Barnabus", "pyro", 21, 1),
+    ("Archimedes", "medic", 17, 0),
+    ("Radigan", "demo", 14, 3),
+    ("Elizabeth", "sniper", 11, 0),
+    ("Gargoyle", "scout", 8, 1),
+    ("Mann Bot", "heavy", 5, 2),
+    ("Bombinomicon", "scout", 2, 0),
+];
+const PINGS: [&str; 4] = ["low", "med", "high", "very_high"];
+
+/// Fills each team's list on the scoreboard with made-up players, laid out
+/// the way the game's list does it: a row of column names, then a row for
+/// each player, in columns as wide as the scoreboard's file says.
+fn scoreboard_players(scene: &mut Scene, files: &dyn Files, options: &Options, board: PanelId) {
+    let scale = scene.scale();
+    let number = |scene: &Scene, key: &str, usual: i32| {
+        scale.to_pixels(scene.panel(board).setting(key).map_or(usual, units::whole))
+    };
+    let [medal, avatar, spacer, name, streak, streak_image, nemesis, score, class, ping] = [
+        ("medal_column_width", 15),
+        ("avatar_width", 0),
+        ("spacer", 5),
+        ("name_width", 0),
+        ("killstreak_width", 20),
+        ("killstreak_image_width", 20),
+        ("nemesis_width", 20),
+        ("score_width", 0),
+        ("class_width", 0),
+        ("ping_width", 0),
+    ]
+    .map(|(key, usual)| number(scene, key, usual));
+    // Lines in the list are never scaled.
+    const INDENT: i32 = 6;
+    let header_font = font_tall(files, options, "DefaultVerySmall").unwrap_or(12);
+    let header_tall = scale.to_pixels(header_font) + 7;
+    let icon = scale.to_pixels(13);
+    for (list_name, players, colour) in [
+        ("BluePlayerList", &BLU_PLAYERS, "TeamBlue"),
+        ("RedPlayerList", &RED_PLAYERS, "TeamRed"),
+    ] {
+        let Some(list) = scene.child(board, list_name) else {
+            continue;
+        };
+        let p = scene.panel(list);
+        if !p.visible {
+            continue;
+        }
+        let area = p.rect;
+        let setting = |key: &str, usual: i32| {
+            let value = p.setting(key).map_or(0, units::whole);
+            scale.to_pixels(if value == 0 { usual } else { value })
+        };
+        let (line, gap) = (setting("linespacing", 20), {
+            let value = p.setting("linegap").map_or(0, units::whole);
+            scale.to_pixels(value)
+        });
+        let (x, wide) = (5, area.width - 10);
+        let extra = area.width
+            - medal
+            - avatar
+            - spacer
+            - name
+            - streak
+            - streak_image
+            - 2 * nemesis
+            - score
+            - class
+            - ping
+            - spacer
+            - 2 * INDENT;
+        // Where each column starts, along a row.
+        let columns = [
+            medal,
+            avatar,
+            spacer,
+            name + extra,
+            streak,
+            streak_image,
+            nemesis,
+            nemesis,
+            score,
+            class,
+            ping,
+        ];
+        let mut starts = [0; 11];
+        let mut at = 0;
+        for (i, width) in columns.iter().enumerate() {
+            starts[i] = at;
+            at += width;
+        }
+        let text = |scene: &mut Scene,
+                    parent,
+                    label: &str,
+                    rect: Rect,
+                    words: &str,
+                    font: &str,
+                    colour: &str,
+                    align: &str| {
+            let id = scene.add_panel(parent, label);
+            scene.hold(id, rect);
+            let panel = scene.panel_mut(id);
+            panel.control = Some("Label".to_owned());
+            panel.given.words = Some(words.to_owned());
+            panel.given.font = Some(font.to_owned());
+            panel.given.colour = Some(colour.to_owned());
+            panel.given.align = Some(align.to_owned());
+        };
+        // The row of column names.
+        let header = scene.add_panel(list, "SectionHeader");
+        scene.hold(
+            header,
+            Rect {
+                x,
+                y: 5,
+                width: wide,
+                height: header_tall,
+            },
+        );
+        let head = |i: usize| Rect {
+            x: starts[i] + INDENT,
+            y: 0,
+            width: columns[i] - INDENT,
+            height: header_tall,
+        };
+        let heading = "SectionedListPanel.HeaderTextColor";
+        text(
+            scene,
+            header,
+            "NameHeader",
+            head(3),
+            "#TF_Scoreboard_Name",
+            "DefaultVerySmall",
+            heading,
+            "west",
+        );
+        text(
+            scene,
+            header,
+            "ScoreHeader",
+            head(8),
+            "#TF_Scoreboard_Score",
+            "DefaultVerySmall",
+            heading,
+            "east",
+        );
+        let divider = scene.add_panel(header, "Divider");
+        scene.hold(
+            divider,
+            Rect {
+                x: 0,
+                y: header_tall - 1,
+                width: wide,
+                height: 1,
+            },
+        );
+        scene.panel_mut(divider).given.paint = Some("SectionedListPanel.DividerColor".to_owned());
+        let mut y = 5 + header_tall;
+        for (n, &(who, what, points, lag)) in players.iter().enumerate() {
+            // Rows past the bottom are scrolled out of sight.
+            if y + line > area.height {
+                break;
+            }
+            let row = scene.add_panel(list, &format!("Player{n}"));
+            scene.hold(
+                row,
+                Rect {
+                    x,
+                    y,
+                    width: wide,
+                    height: line,
+                },
+            );
+            scene.panel_mut(row).given.fill = Some([0, 0, 0, 80]);
+            let cell = |i: usize| Rect {
+                x: starts[i] + INDENT,
+                y: 0,
+                width: (columns[i] - INDENT).max(1),
+                height: line,
+            };
+            let picture = |scene: &mut Scene, label: &str, rect: Rect, image: String| {
+                let id = scene.add_panel(row, label);
+                scene.hold(id, rect);
+                let panel = scene.panel_mut(id);
+                panel.control = Some("ImagePanel".to_owned());
+                panel.given.picture = Some(image);
+            };
+            if avatar > 0 {
+                let side = avatar.min(line);
+                let rect = Rect {
+                    x: starts[1],
+                    y: (line - side) / 2,
+                    width: side,
+                    height: side,
+                };
+                let team = if colour == "TeamRed" { "red" } else { "blue" };
+                // The pictures of a class's face spell the Engineer short.
+                let face = if what == "engineer" { "engi" } else { what };
+                picture(scene, "Avatar", rect, format!("../hud/class_{face}{team}"));
+            }
+            text(scene, row, "Name", cell(3), who, "Default", colour, "west");
+            text(
+                scene,
+                row,
+                "Score",
+                cell(8),
+                &points.to_string(),
+                "Default",
+                colour,
+                "east",
+            );
+            let icon_at = |i: usize| Rect {
+                x: starts[i] + columns[i] - icon,
+                y: (line - icon) / 2,
+                width: icon,
+                height: icon,
+            };
+            // Only the player's own team shows its classes.
+            if colour == "TeamBlue" {
+                picture(
+                    scene,
+                    "Class",
+                    icon_at(9),
+                    format!("../hud/leaderboard_class_{what}"),
+                );
+            }
+            picture(
+                scene,
+                "Ping",
+                icon_at(10),
+                format!("../hud/scoreboard_ping_{}", PINGS[lag]),
+            );
+            y += line + gap;
+        }
+    }
+}
+
 /// Puts panels where an animation leaves them.
 fn settle(scene: &mut Scene, files: &dyn Files, event: &str) {
     let scale = scene.scale();
@@ -1256,7 +2096,11 @@ fn settle(scene: &mut Scene, files: &dyn Files, event: &str) {
                     scene.panel_mut(id).rect.width = width;
                     scene.panel_mut(id).rect.height = height;
                 }
-                "alpha" | "visible" => {
+                // Something left all but see-through counts as hidden.
+                "alpha" => {
+                    scene.panel_mut(id).visible = units::whole(&change.value) >= 32;
+                }
+                "visible" => {
                     scene.panel_mut(id).visible = units::whole(&change.value) != 0;
                 }
                 _ => {}
@@ -1661,31 +2505,7 @@ fn dashboard(scene: &mut Scene, files: &dyn Files, options: &Options) {
     let Some(top) = scene.child(bar, "TopBar") else {
         return;
     };
-    for n in 0..6 {
-        if let Some(slot) = scene.child(top, &format!("PartySlot{n}")) {
-            if let Ok(layout) = merge::load(files, "resource/ui/dashboardpartymember.res", options)
-            {
-                scene.apply(slot, layout);
-            }
-            // The game shows one state at a time: the player's own picture in
-            // the first slot, and an empty one in the rest.
-            let keep = if n == 0 { "avatar" } else { "EmptyImage" };
-            for part in [
-                "avatar",
-                "EmptyImage",
-                "LeaderIcon",
-                "BannedIcon",
-                "OutOfDateIcon",
-                "OfflineIcon",
-                "StatusDimmer",
-                "Spinner",
-            ] {
-                if let Some(id) = scene.child(slot, part) {
-                    scene.panel_mut(id).visible = part == keep;
-                }
-            }
-        }
-    }
+    party_slots(scene, files, options);
     // These show only while queuing, while invited, or during a match.
     for name in [
         "QueueContainer",
@@ -1695,6 +2515,46 @@ fn dashboard(scene: &mut Scene, files: &dyn Files, options: &Options) {
     ] {
         if let Some(part) = scene.child(top, name) {
             scene.panel_mut(part).visible = false;
+        }
+    }
+}
+
+/// Fills in the slots for the people in the player's party, wherever the
+/// HUD puts them: on the bar along the top, or on the menu itself. The game
+/// shows one state at a time: the player's own picture in the first slot,
+/// and an empty one in the rest.
+fn party_slots(scene: &mut Scene, files: &dyn Files, options: &Options) {
+    let slots: Vec<(PanelId, i32)> = scene
+        .panels()
+        .filter(|(_, p)| {
+            p.control
+                .as_deref()
+                .is_some_and(|c| c.eq_ignore_ascii_case("CDashboardPartyMember"))
+        })
+        .map(|(id, p)| (id, p.setting("party_slot").map_or(0, units::whole)))
+        .collect();
+    for (slot, n) in slots {
+        if let Ok(layout) = merge::load(files, "resource/ui/dashboardpartymember.res", options) {
+            scene.apply(slot, layout);
+        }
+        let keep = if n == 0 { "avatar" } else { "EmptyImage" };
+        for part in [
+            "avatar",
+            "EmptyImage",
+            "LeaderIcon",
+            "BannedIcon",
+            "OutOfDateIcon",
+            "OfflineIcon",
+            "StatusDimmer",
+            "Spinner",
+        ] {
+            if let Some(id) = scene.child(slot, part) {
+                scene.panel_mut(id).visible = part == keep;
+            }
+        }
+        // The player's own picture comes from Steam, so a class stands in.
+        if let Some(avatar) = scene.child(slot, "avatar").filter(|_| n == 0) {
+            scene.panel_mut(avatar).given.picture = Some("../hud/class_scoutred".to_owned());
         }
     }
 }

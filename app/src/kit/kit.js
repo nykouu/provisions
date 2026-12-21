@@ -69,8 +69,8 @@ function ImageSlot(p) {
 }
 function RatioPreview(p) {
   var a = p.ratio.split(':');
-  return h('button', { type: 'button', className: 'hk-ratio', 'aria-pressed': !!p.selected, onClick: p.onClick, style: { width: Math.round(96 * a[0] / a[1]) } },
-    h('span', { className: 'scr' }, p.children || (p.boxes || []).map(function (b, i) { return h('i', { key: i, style: { left: b[0] + '%', top: b[1] + '%', width: b[2] + '%', height: b[3] + '%' } }); })),
+  return h('button', { type: 'button', className: 'hk-ratio', 'aria-pressed': !!p.selected, onClick: p.onClick, style: { width: Math.round((p.tall || 96) * a[0] / a[1]) } },
+    h('span', { className: 'scr', style: p.tall ? { height: p.tall } : undefined }, p.children || (p.boxes || []).map(function (b, i) { return h('i', { key: i, style: { left: b[0] + '%', top: b[1] + '%', width: b[2] + '%', height: b[3] + '%' } }); })),
     h('span', { style: { minWidth: 0 } }, h('b', null, p.ratio), h('br'), h('small', { className: p.problem ? 'bad' : '', title: p.problem || undefined }, p.problem || p.note || 'Looks good')));
 }
 function SelectionFrame(p) {

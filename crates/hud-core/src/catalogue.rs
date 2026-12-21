@@ -205,7 +205,17 @@ pub(crate) const MAIN_HUD: &[Group] = &[
         &[],
     ),
     group(&["HudDeathNotice"], "Kill feed", "", When::Always, &[]),
-    group(&["HudChat"], "Chat", "", When::Always, &[]),
+    group(
+        &["HudChat"],
+        "Chat",
+        "",
+        When::Always,
+        &[
+            part("HudChatHistory", "Messages", ""),
+            part("ChatInputLine", "Typing line", ""),
+            part("ChatFiltersButton", "Filters button", ""),
+        ],
+    ),
     group(
         &["HudMedicCharge"],
         "Uber charge",

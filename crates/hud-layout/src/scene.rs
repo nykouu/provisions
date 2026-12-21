@@ -177,6 +177,12 @@ pub struct Given {
     pub picture: Option<String>,
     /// A colour it's filled with.
     pub fill: Option<[u8; 4]>,
+    /// The scheme's name for the colour it's filled with.
+    pub paint: Option<String>,
+    /// The scheme's name for the colour its picture is tinted.
+    pub tint: Option<String>,
+    /// Where its words go, as a file would say: `west`, `east`, `center`.
+    pub align: Option<String>,
     /// Values for the `%name%` blanks in the words of panels inside it.
     pub blanks: Vec<(String, String)>,
     /// The scheme's name for the colour of its words.
@@ -572,6 +578,10 @@ impl Scene {
             0 => panel.visible = false,
             1 => panel.visible = true,
             _ => {}
+        }
+        // Fully see-through is as good as hidden until something fades it in.
+        if block.value("alpha").is_some_and(|a| units::whole(a) == 0) {
+            panel.visible = false;
         }
         if let Some(control) = block.value("ControlName") {
             panel.control = Some(control.to_owned());

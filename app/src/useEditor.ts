@@ -9,9 +9,10 @@ export const SHAPES = [
   { name: '16:10', width: 1728, height: 1080 },
   { name: '16:9', width: 1920, height: 1080 },
   { name: '21:9', width: 2560, height: 1080 },
+  { name: '32:9', width: 3840, height: 1080 },
 ] as const;
 
-/** Four small views and one full one, kept together so they always agree. */
+/** A small view for each shape and one full one, kept together so they always agree. */
 interface Loaded {
   /** Which screen and version the small ones are of. */
   key: string;
@@ -29,6 +30,11 @@ export function useEditor(kind: api.Kind, compact: boolean, shape: number, momen
   const [version, setVersion] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [move, setMove] = useState<Move | null>(null);
+
+  // A tab that was open before may have changes already.
+  useEffect(() => {
+    api.status().then(setStatus, () => undefined);
+  }, []);
 
   const key = `${kind} ${compact} ${version} ${JSON.stringify(moment)}`;
   useEffect(() => {

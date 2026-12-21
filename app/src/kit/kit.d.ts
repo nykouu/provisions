@@ -16,7 +16,7 @@ export interface AnchorPadProps { value?: Anchor; defaultValue?: Anchor; onChang
 export interface SwatchesProps { colors: { name: string; hex: string }[]; label?: string; value?: string; defaultValue?: string; onChange?: (hex: string) => void }
 export interface ElementRowProps { name: string; note?: string; selected?: boolean; visible?: boolean; defaultVisible?: boolean; locked?: boolean; lockNote?: string; onSelect?: (event: { shiftKey: boolean }) => void; onVisible?: (visible: boolean) => void }
 export interface ImageSlotProps { name: string; src?: string; tag?: string; selected?: boolean; add?: boolean; onClick?: () => void; children?: ReactNode }
-export interface RatioPreviewProps { ratio: string; selected?: boolean; problem?: string; note?: string; boxes?: [number, number, number, number][]; onClick?: () => void; children?: ReactNode }
+export interface RatioPreviewProps { ratio: string; /** How tall the picture is, in pixels. */ tall?: number; selected?: boolean; problem?: string; note?: string; boxes?: [number, number, number, number][]; onClick?: () => void; children?: ReactNode }
 export interface SelectionFrameProps { box: [number, number, number, number]; anchor?: Anchor; locked?: boolean; snapX?: number; snapY?: number }
 export interface NoticeProps { kind?: 'warn' | 'error' | 'ok' | 'lock'; title: string; children?: ReactNode }
 

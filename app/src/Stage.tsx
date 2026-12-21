@@ -1,17 +1,17 @@
 // Draws a screen of the game, and turns clicks into a choice.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import type { Area, Colour, Element, Kind, Shown, Words } from './api';
+import type { Area, Colour, Element, Kind, Motion, Shown, Words } from './api';
 import { familyOf, fit } from './fonts';
 import roomPicture from './assets/room.webp';
 import { usePreferences } from './preferences';
 import { Icon, SelectionFrame } from './kit/kit';
 import { usePicture } from './pictures';
-import { percent, snap, type Scene } from './scene';
+import { percent, snap, Scene, type Eyes } from './scene';
 
 /** The main menu, with or without something open beside it. */
 const isMenu = (kind: string) =>
-  ['main-menu', 'find-game', 'casual-queue', 'competitive-queue', 'mvm-queue'].includes(kind);
+  ['main-menu', 'find-game', 'casual-queue', 'competitive-queue', 'mvm-queue', 'contracts'].includes(kind);
 
 /** Something being dragged: which area is going where. */
 export interface Move {
@@ -816,4 +816,305 @@ export function around(areas: Area[]): Area {
   const right = Math.max(...areas.map((a) => a[0] + a[2]));
   const bottom = Math.max(...areas.map((a) => a[1] + a[3]));
   return [left, top, right - left, bottom - top];
+}
+
+/** How far along a curve the game's animations are, from 0 to 1. */
+function along(curve: string, param: number, p: number): number {
+  switch (curve) {
+    case 'accel':
+      return p * p;
+    case 'deaccel':
+      return Math.sqrt(p);
+    case 'spline':
+      return p * p * (3 - 2 * p);
+    case 'pulse':
+      // Back and forth, as many times a second as it says.
+      return 0.5 - 0.5 * Math.cos(p * Math.PI * 2 * (param || 1));
+    case 'flicker':
+      return Math.random() < (param || 0.5) ? 1 - p : p;
+    case 'gain': {
+      const g = Math.min(Math.max(param || 0.5, 0.001), 0.999);
+      const bias = (x: number, b: number) => x / ((1 / b - 2) * (1 - x) + 1);
+      return p < 0.5 ? bias(2 * p, 1 - g) / 2 : 1 - bias(2 - 2 * p, 1 - g) / 2;
+    }
+    case 'bias': {
+      const b = Math.min(Math.max(param || 0.5, 0.001), 0.999);
+      return p / ((1 / b - 2) * (1 - p) + 1);
+    }
+    case 'bounce': {
+      // Overshoots, then settles.
+      const n = 1 - p;
+      return 1 - Math.abs(Math.cos(p * Math.PI * 2.5)) * n * n;
+    }
+    default:
+      return p;
+  }
+}
+
+/** An animation that's playing, and when it began. */
+export interface Playing {
+  motions: Motion[];
+  /** `performance.now()` when it started. */
+  began: number;
+}
+
+interface PreviewProps {
+  scene: Scene;
+  kind: Kind;
+  width: number;
+  height: number;
+  playing: Playing | null;
+  /** What the person has switched off. */
+  eyes: Eyes;
+  /** The animation came to an end. */
+  onDone: () => void;
+  /** A click on something that opens another screen. */
+  onGo: (kind: Kind) => void;
+}
+
+/**
+ * The screen as it works in the game: buttons light up under the pointer and
+ * open other screens, lists scroll, and animations play. Nothing is chosen.
+ */
+export function Preview({ scene, kind, width, height, playing, eyes, onDone, onGo }: PreviewProps) {
+  const room = useRef<HTMLDivElement>(null);
+  const [space, setSpace] = useState<[number, number]>([width / 2, height / 2]);
+  const { backdrop } = usePreferences();
+  const [hover, setHover] = useState<string | null>(null);
+  const [pressed, setPressed] = useState<string | null>(null);
+  const [scrolled, setScrolled] = useState<Record<string, number>>({});
+  const [now, setNow] = useState(0);
+  useLayoutEffect(() => {
+    const el = room.current;
+    if (!el) return;
+    const measure = () => setSpace([el.clientWidth, el.clientHeight]);
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+  // A new screen starts at rest.
+  useEffect(() => {
+    setHover(null);
+    setPressed(null);
+    setScrolled({});
+  }, [scene.view]);
+  const scale = Math.min(space[0] / width, space[1] / height);
+
+  // The clock runs while something plays.
+  const end = useMemo(
+    () => (playing ? Math.max(0, ...playing.motions.map((m) => m.start + m.duration)) : 0),
+    [playing],
+  );
+  useEffect(() => {
+    if (!playing) return;
+    let frame = 0;
+    const tick = () => {
+      const t = (performance.now() - playing.began) / 1000;
+      setNow(t);
+      if (t > end + 0.1) onDone();
+      else frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [playing, end, onDone]);
+
+  // The screen as it is right now.
+  const { shown, opacity } = useMemo(() => {
+    const byId = scene.byId;
+    const changed = new Map<string, Element>();
+    const get = (id: string) => changed.get(id) ?? byId.get(id);
+    const set = (e: Element) => changed.set(e.id, e);
+    const opacity = new Map<string, number>();
+    // Animations, each starting from where the last left it.
+    const moved = new Map<string, [number, number]>();
+    if (playing) {
+      const t = now;
+      for (const m of playing.motions) {
+        if (m.start > t) continue;
+        const e = get(m.id);
+        if (!e) continue;
+        const p = m.duration > 0 ? Math.min(1, (t - m.start) / m.duration) : 1;
+        const k = along(m.curve, m.param, p);
+        const mix = (from: number, to: number) => from + (to - from) * k;
+        const mixColour = (from: Colour | null | undefined, to: Colour) =>
+          (from ? from.map((n, i) => Math.round(mix(n, to[i]!))) : to) as Colour;
+        const [x, y, w, h] = e.area;
+        switch (m.property) {
+          case 'x':
+          case 'y': {
+            const was = m.property === 'x' ? x : y;
+            const now = mix(was, m.to);
+            const [dx, dy] = moved.get(e.id) ?? [0, 0];
+            moved.set(e.id, m.property === 'x' ? [dx + now - was, dy] : [dx, dy + now - was]);
+            set({ ...e, area: m.property === 'x' ? [now, y, w, h] : [x, now, w, h] });
+            break;
+          }
+          case 'w':
+            set({ ...e, area: [x, y, Math.max(0, mix(w, m.to)), h] });
+            break;
+          case 'h':
+            set({ ...e, area: [x, y, w, Math.max(0, mix(h, m.to))] });
+            break;
+          case 'alpha': {
+            const was = opacity.get(e.id) ?? (e.shown ? 255 : 0);
+            const a = mix(was, m.to);
+            opacity.set(e.id, a);
+            if (a > 0 && !e.shown) set({ ...e, shown: true });
+            break;
+          }
+          case 'visible':
+            if (p >= 1) set({ ...e, shown: m.to !== 0 });
+            break;
+          case 'fg':
+            if (e.text && m.colour) set({ ...e, text: { ...e.text, colour: mixColour(e.text.colour, m.colour) } });
+            break;
+          case 'bg':
+            if (m.colour) set({ ...e, fill: mixColour(e.fill, m.colour) });
+            break;
+        }
+      }
+    }
+    // Under the pointer, or held down.
+    const looks = (id: string | null, which: 'hover' | 'press') => {
+      const states = id ? byId.get(id)?.states : undefined;
+      for (const look of states?.[which] ?? []) {
+        const e = get(look.id);
+        if (!e) continue;
+        set({
+          ...e,
+          fill: look.fill ?? e.fill,
+          text: e.text && look.colour ? { ...e.text, colour: look.colour } : e.text,
+          picture: look.picture ?? e.picture,
+          border: look.border ?? e.border,
+        });
+      }
+    };
+    looks(hover, 'hover');
+    if (pressed && pressed === hover) looks(pressed, 'press');
+    // What's inside a moved or scrolled panel goes along with it.
+    const shift = new Map<string, [number, number]>();
+    const shiftOf = (e: Element): [number, number] => {
+      const known = shift.get(e.id);
+      if (known) return known;
+      const up = e.parent ? get(e.parent) : undefined;
+      if (!up) {
+        shift.set(e.id, [0, 0]);
+        return [0, 0];
+      }
+      const [ux, uy] = shiftOf(up);
+      const [mx, my] = moved.get(up.id) ?? [0, 0];
+      const scroll = up.scrolls ? -(scrolled[up.id] ?? 0) : 0;
+      const total: [number, number] = [ux + mx, uy + my + scroll];
+      shift.set(e.id, total);
+      return total;
+    };
+    const fade = (e: Element): number => {
+      const own = (opacity.get(e.id) ?? 255) / 255;
+      const up = e.parent ? get(e.parent) : undefined;
+      return own * (up ? fade(up) : 1);
+    };
+    const elements = scene.view.elements.map((original) => {
+      const e = get(original.id)!;
+      const [dx, dy] = shiftOf(e);
+      return dx || dy ? { ...e, area: [e.area[0] + dx, e.area[1] + dy, e.area[2], e.area[3]] as Area } : e;
+    });
+    const faded = new Map<string, number>();
+    for (const e of elements) {
+      const f = fade(e);
+      if (f < 1) faded.set(e.id, f);
+    }
+    return { shown: new Scene({ ...scene.view, elements }, width, height, eyes), opacity: faded };
+  }, [scene, playing, now, hover, pressed, scrolled, width, height, eyes]);
+
+  const things = useMemo(() => {
+    const visible = shown.visible();
+    return [...visible.filter((e) => e.by_game), ...visible.filter((e) => !e.by_game)].map((e) => {
+      const thing = (
+        <Thing key={e.id} e={e} trim={shown.trim(e)} label={e.by_game ? shown.label(e) : undefined} origin={undefined} spin={undefined} quiet={e.by_game && shown.hasStandIns(e)} />
+      );
+      const f = opacity.get(e.id);
+      return f === undefined ? thing : (
+        <div key={e.id} style={{ opacity: f }}>
+          {thing}
+        </div>
+      );
+    });
+  }, [shown, opacity]);
+
+  /** Where the pointer is, on the game's screen. */
+  const at = (e: { clientX: number; clientY: number }, box: HTMLElement) => {
+    const rect = box.getBoundingClientRect();
+    return [(e.clientX - rect.left) / scale, (e.clientY - rect.top) / scale] as const;
+  };
+  /** The topmost thing at a place that reacts to the pointer. */
+  const reacting = (x: number, y: number): Element | null => {
+    const hits = shown.visible().filter((e) => {
+      const [ex, ey, w, h] = e.area;
+      return x >= ex && y >= ey && x < ex + w && y < ey + h;
+    });
+    for (let i = hits.length - 1; i >= 0; i--) {
+      for (let e: Element | undefined = hits[i]; e; e = e.parent ? shown.byId.get(e.parent) : undefined) {
+        if (e.states || e.goes) return e;
+      }
+    }
+    return null;
+  };
+  const scroller = (x: number, y: number): Element | null => {
+    const hits = shown.visible().filter((e) => {
+      const [ex, ey, w, h] = e.area;
+      return e.scrolls && x >= ex && y >= ey && x < ex + w && y < ey + h;
+    });
+    return hits[hits.length - 1] ?? null;
+  };
+  const target = hover ? shown.byId.get(hover) : undefined;
+
+  return (
+    <div ref={room} className="room preview-room">
+      <div
+        className="stage previewing"
+        style={{ width: width * scale, height: height * scale, cursor: target?.goes || target?.states ? 'pointer' : 'default' }}
+        onPointerMove={(e) => {
+          const [x, y] = at(e, e.currentTarget);
+          setHover(reacting(x, y)?.id ?? null);
+        }}
+        onPointerLeave={() => {
+          setHover(null);
+          setPressed(null);
+        }}
+        onPointerDown={(e) => {
+          const [x, y] = at(e, e.currentTarget);
+          setPressed(reacting(x, y)?.id ?? null);
+        }}
+        onPointerUp={(e) => {
+          const [x, y] = at(e, e.currentTarget);
+          const under = reacting(x, y);
+          if (under && under.id === pressed && under.goes) onGo(under.goes);
+          setPressed(null);
+        }}
+        onWheel={(e) => {
+          const [x, y] = at(e, e.currentTarget);
+          const list = scroller(x, y);
+          if (!list) return;
+          // As far as the bottom of what's inside, and no further.
+          const inside = shown.view.elements.filter((other) => {
+            for (let up = other.parent; up; up = shown.byId.get(up)?.parent ?? null) if (up === list.id) return true;
+            return false;
+          });
+          const was = scrolled[list.id] ?? 0;
+          const bottom = Math.max(...inside.map((other) => other.area[1] + other.area[3] + was), list.area[1] + list.area[3]);
+          const most = Math.max(0, bottom - (list.area[1] + list.area[3]));
+          const lines = e.deltaMode === 1 ? 33 : 1;
+          setScrolled({ ...scrolled, [list.id]: Math.min(most, Math.max(0, was + e.deltaY * lines)) });
+        }}
+        role="img"
+        aria-label={`Preview at ${width} by ${height}, working the way it does in the game.`}
+      >
+        {isMenu(kind) ? <Menu picture={scene.view.backdrop} /> : backdrop === 'room' && <img src={roomPicture} alt="" draggable={false} />}
+        <div className="screen" style={{ width, height, transform: `scale(${scale})`, transformOrigin: '0 0' }}>
+          {things}
+        </div>
+      </div>
+    </div>
+  );
 }

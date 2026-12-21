@@ -39,7 +39,7 @@ export type Kind =
   | 'server-message'
   | 'loading'
   | 'advanced-options'
-  | 'achievements'
+  | 'stats'
   | 'contracts'
   | 'trading'
   | 'new-item'
@@ -142,6 +142,33 @@ export interface Element {
   effect_of: string | null;
   /** A stand-in for what the game draws while it's played, such as a kill in the kill feed. */
   sample: boolean;
+  /** How it looks under the pointer and while held down, for a preview. */
+  states?: { hover: StateLook[]; press: StateLook[] };
+  /** The screen it opens when clicked, for a preview. */
+  goes?: Kind;
+  /** Whether what's inside it scrolls, for a preview. */
+  scrolls?: boolean;
+}
+
+/** How one element looks in a state: only what changes is given. */
+export interface StateLook {
+  id: string;
+  fill?: Colour;
+  colour?: Colour;
+  picture?: Shown;
+  border?: Shown;
+}
+
+/** One change an animation makes to an element over time. */
+export interface Motion {
+  id: string;
+  property: 'x' | 'y' | 'w' | 'h' | 'alpha' | 'fg' | 'bg' | 'visible';
+  to: number;
+  colour?: Colour;
+  curve: string;
+  param: number;
+  start: number;
+  duration: number;
 }
 
 export interface View {
@@ -179,6 +206,8 @@ export interface Font {
 }
 
 export interface Opened {
+  /** The tab it's open in. */
+  tab: number;
   name: string;
   folder: string | null;
   fonts: Font[];
@@ -260,12 +289,24 @@ export const change = (request: Request, change: Change, label: string, file: st
   invoke<Status>('change', { request, change, label, file });
 export const typefaces = () => invoke<Typeface[]>('typefaces');
 export const fonts = () => invoke<Font[]>('fonts');
-export const close = () => invoke<void>('close');
+export const close = (tab: number) => invoke<void>('close', { tab });
+/** Looks at another tab's HUD, which everything then works on. */
+export const focus = (tab: number) => invoke<void>('focus', { tab });
+/** Copies elements, with what's inside them. Says how many things that was. */
+export const copy = (request: Request, ids: string[]) => invoke<number>('copy', { request, ids });
+/** Puts what was copied last into this tab's HUD. */
+export const paste = (request: Request, label: string) =>
+  invoke<{ status: Status; made: string[] }>('paste', { request, label });
 export const textFiles = () => invoke<[path: string, owner: Owner][]>('text_files');
 /** Says whether AI apps can connect, after changing that if asked. */
 export const ai = (on: boolean | null) => invoke<Ai>('ai', { on });
 export const onChangedByAi = (then: (news: ChangedByAi) => void) =>
   listen<ChangedByAi>('changed-by-ai', ({ payload }) => then(payload));
+export const status = () => invoke<Status>('status');
+/** The animations that change something on a screen. */
+export const animations = (request: Request) => invoke<string[]>('animations', { request });
+/** What an animation does to a screen over time. */
+export const animate = (request: Request, event: string) => invoke<Motion[]>('animate', { request, event });
 export const undo = () => invoke<Status>('undo');
 export const redo = () => invoke<Status>('redo');
 export const save = (name: string | null, anyway: boolean) =>

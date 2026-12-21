@@ -221,7 +221,7 @@ pub(crate) fn call(
     Some(match name {
         "list_huds" => list_huds(server, hud.as_ref()),
         "open_hud" => read(&arguments).and_then(|Named { name }| {
-            let answer = open_hud(server, &name, hud)?;
+            let answer = open_hud(server, &name, hud, effect)?;
             effect.opened = true;
             text(answer)
         }),
@@ -318,8 +318,14 @@ fn list_huds(server: &Server, open: Option<&Hud>) -> Answer {
     text(lines.join("\n"))
 }
 
-fn open_hud(server: &Server, name: &str, hud: &mut Option<Hud>) -> Result<String, String> {
-    if hud.as_ref().is_some_and(|hud| hud.status().unsaved) {
+fn open_hud(
+    server: &Server,
+    name: &str,
+    hud: &mut Option<Hud>,
+    effect: &mut Effect,
+) -> Result<String, String> {
+    // In the window, the one that was open stays open in its own tab.
+    if !server.windowed && hud.as_ref().is_some_and(|hud| hud.status().unsaved) {
         return Err("The HUD that's open has changes that aren't saved. Save or undo them first, or ask the person what to do with them.".to_owned());
     }
     let game = game(server)?;
@@ -345,7 +351,7 @@ fn open_hud(server: &Server, name: &str, hud: &mut Option<Hud>) -> Result<String
             ""
         }
     );
-    *hud = Some(new);
+    effect.replaced = hud.replace(new);
     Ok(answer)
 }
 

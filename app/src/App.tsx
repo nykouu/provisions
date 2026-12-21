@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import * as api from './api';
 import { loadHudFonts, loadMenuFonts } from './fonts';
 import { forgetPictures } from './pictures';
 import { Settings } from './Settings';
 import { Start } from './Start';
 import { TitleBar } from './TitleBar';
-import { Viewer } from './Viewer';
+import { firstKeep, Viewer, type Keep } from './Viewer';
 
 const GAME = 'game folder';
 
@@ -25,12 +26,22 @@ const remember = (folder: string) => {
   }
 };
 
+/** A HUD open in a tab. */
+interface Tab {
+  hud: api.Opened;
+  keep: Keep;
+  unsaved: boolean;
+  news: api.ChangedByAi | null;
+}
+
 export function App() {
   const [found, setFound] = useState<api.Found | null>(null);
-  const [hud, setHud] = useState<api.Opened | null>(null);
-  /** Goes up each time a HUD is opened, so nothing is left over from the last. */
-  const [session, setSession] = useState(0);
-  const [news, setNews] = useState<api.ChangedByAi | null>(null);
+  const [tabs, setTabs] = useState<Tab[]>([]);
+  /** The tab being looked at, or `null` for the start screen. */
+  const [active, setActive] = useState<number | null>(null);
+  /** A tab that's been asked to close, and what happens after. */
+  const [closing, setClosing] = useState<{ tab: number; asked: number; then: () => void } | null>(null);
+  const [copied, setCopied] = useState(0);
   const [settings, setSettings] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -59,22 +70,42 @@ export function App() {
     }
   };
 
-  const show = useCallback(async (opened: api.Opened) => {
-    forgetPictures();
-    await loadHudFonts(opened.fonts);
-    setNews(null);
-    setHud(opened);
-    setSession((n) => n + 1);
+  /** Shows a tab, once its pictures and fonts are ready. */
+  const look = useCallback(async (hud: api.Opened | null) => {
+    if (hud) {
+      await api.focus(hud.tab);
+      forgetPictures();
+      await loadHudFonts(hud.fonts);
+    }
+    setActive(hud?.tab ?? null);
   }, []);
+  const lookAt = (tab: number | null) => {
+    if (tab === active) return;
+    setClosing(null);
+    const hud = tabs.find((t) => t.hud.tab === tab)?.hud ?? null;
+    look(hud).catch((e) => setError(api.explain(e)));
+  };
 
-  // AI apps can open a HUD too, and then it's shown here.
+  /** Puts a newly opened HUD in a tab of its own. */
+  const add = useCallback(
+    async (hud: api.Opened, news: api.ChangedByAi | null = null) => {
+      setTabs((tabs) => [
+        ...tabs.filter((t) => t.hud.tab !== hud.tab),
+        { hud, keep: firstKeep(hud), unsaved: news?.status.unsaved ?? false, news },
+      ]);
+      await look(hud);
+    },
+    [look],
+  );
+
+  // AI apps can open a HUD too, and then it gets a tab.
   useEffect(() => {
     const stop = api.onChangedByAi((news) => {
-      if (news.another) void show(news.hud).then(() => setNews(news));
-      else setNews(news);
+      if (news.another) void add(news.hud, news);
+      else setTabs((tabs) => tabs.map((t) => (t.hud.tab === news.hud.tab ? { ...t, news } : t)));
     });
     return () => void stop.then((f) => f());
-  }, [show]);
+  }, [add]);
 
   const game = found?.game;
   const open = useCallback(
@@ -82,7 +113,7 @@ export function App() {
       if (!game) return;
       setBusy(true);
       try {
-        await show(await api.open(game, folder));
+        await add(await api.open(game, folder));
         setError(null);
       } catch (e) {
         setError(api.explain(e));
@@ -90,15 +121,60 @@ export function App() {
         setBusy(false);
       }
     },
-    [game, show],
+    [game, add],
   );
 
-  const back = useCallback(() => {
-    setHud(null);
-    void api.close();
-    // Saving or switching may have changed the lists.
+  /** Takes a tab away, after its changes are saved or let go. */
+  const shut = (tab: number) => {
+    setClosing(null);
+    void api.close(tab);
+    const left = tabs.filter((t) => t.hud.tab !== tab);
+    setTabs(left);
+    if (active === tab) {
+      // The one beside it is shown next, or the start screen.
+      const at = tabs.findIndex((t) => t.hud.tab === tab);
+      const next = left[Math.min(at, left.length - 1)]?.hud ?? null;
+      look(next).catch((e) => setError(api.explain(e)));
+    }
+    // Saving may have changed the lists.
     api.find(remembered()).then(setFound, () => undefined);
-  }, []);
+  };
+  /** Asks the tab itself, since only it can save. */
+  const askToClose = async (tab: number, then: () => void) => {
+    const hud = tabs.find((t) => t.hud.tab === tab)?.hud ?? null;
+    if (active !== tab) await look(hud);
+    setClosing({ tab, asked: Date.now(), then });
+  };
+  const closeTab = (tab: number) => {
+    const unsaved = tabs.find((t) => t.hud.tab === tab)?.unsaved;
+    if (!unsaved) shut(tab);
+    else void askToClose(tab, () => shut(tab));
+  };
+
+  // Closing the window asks about each tab with changes, one at a time.
+  const tabsNow = useRef(tabs);
+  tabsNow.current = tabs;
+  useEffect(() => {
+    const appWindow = getCurrentWindow();
+    const stop = appWindow.onCloseRequested((event) => {
+      const waiting = tabsNow.current.filter((t) => t.unsaved).map((t) => t.hud.tab);
+      if (!waiting.length) return;
+      event.preventDefault();
+      const next = () => {
+        const tab = waiting.shift();
+        if (tab === undefined) void appWindow.destroy();
+        else void askToClose(tab, next);
+      };
+      next();
+    });
+    return () => void stop.then((f) => f());
+  });
+
+  const keepFor = (tab: number) => (keep: Keep) =>
+    setTabs((tabs) => tabs.map((t) => (t.hud.tab === tab ? { ...t, keep } : t)));
+  const hudFor = (tab: number) => (hud: api.Opened, unsaved: boolean) =>
+    setTabs((tabs) => tabs.map((t) => (t.hud.tab === tab ? { ...t, hud: { ...hud, tab }, unsaved } : t)));
+  const shown = tabs.find((t) => t.hud.tab === active);
 
   return (
     <div className="hk frame-of-window">
@@ -111,9 +187,53 @@ export function App() {
           Settings
         </button>
       </TitleBar>
+      <nav className="hk app-tabs" aria-label="Open HUDs">
+        <div role="tablist">
+          <div className="app-tab start" aria-selected={active === null}>
+            <button type="button" role="tab" aria-selected={active === null} onClick={() => lookAt(null)}>
+              Start
+            </button>
+          </div>
+          {tabs.map(({ hud, unsaved }) => (
+            <div key={hud.tab} className="app-tab" aria-selected={active === hud.tab}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={active === hud.tab}
+                title={hud.folder ?? 'Not saved yet'}
+                onClick={() => lookAt(hud.tab)}
+                onAuxClick={(e) => e.button === 1 && closeTab(hud.tab)}
+              >
+                {hud.name}
+                {unsaved && (
+                  <span className="dot" aria-label="Not saved">
+                    {' '}
+                    •
+                  </span>
+                )}
+              </button>
+              <button type="button" className="close" aria-label={`Close ${hud.name}`} onClick={() => closeTab(hud.tab)}>
+                <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" strokeWidth="1.8">
+                  <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" />
+                </svg>
+              </button>
+            </div>
+          ))}
+        </div>
+      </nav>
       <div className="inside">
-        {hud ? (
-          <Viewer key={session} hud={hud} news={news} onBack={back} />
+        {shown ? (
+          <Viewer
+            key={shown.hud.tab}
+            hud={shown.hud}
+            news={shown.news}
+            keep={shown.keep}
+            onKeep={keepFor(shown.hud.tab)}
+            onHud={hudFor(shown.hud.tab)}
+            closing={closing?.tab === shown.hud.tab ? closing : null}
+            copied={copied}
+            onCopied={setCopied}
+          />
         ) : (
           <Start found={found} busy={busy} error={error} onGame={chooseGame} onOpen={open} />
         )}

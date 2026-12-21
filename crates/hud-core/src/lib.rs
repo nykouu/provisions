@@ -7,6 +7,7 @@
 
 pub mod assets;
 mod catalogue;
+pub mod clipboard;
 pub mod edit;
 mod edits;
 mod game;

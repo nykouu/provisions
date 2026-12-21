@@ -1,6 +1,5 @@
 // The editor's window: what's on the screen, the screen itself, and details.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { getCurrentWindow } from '@tauri-apps/api/window';
 import * as api from './api';
 import { Ask, AskName, AskWords } from './Ask';
 import { ContextMenu, type Item } from './ContextMenu';
@@ -9,18 +8,17 @@ import { FileView } from './FileView';
 import { FontPicker } from './FontPicker';
 import { loadHudFonts } from './fonts';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { Button, Checkbox, IconButton, Notice, RatioPreview, Tabs } from './kit/kit';
+import { Button, Checkbox, IconButton, Notice, RatioPreview } from './kit/kit';
 import { Scene, warnings, withMoment, type Eyes } from './scene';
 import { MomentBar, USUAL } from './MomentBar';
 import { AskShape } from './Shapes';
 import { SideList } from './SideList';
-import { chosenTogether, Snapshot, Stage, type Move, type Spot } from './Stage';
+import { chosenTogether, Preview, Snapshot, Stage, type Move, type Playing, type Spot } from './Stage';
 import { SHAPES, useEditor } from './useEditor';
 
-/** The two that people change most have tabs, and the rest are in a list. */
-const TABS: Record<string, api.Kind> = { 'In-game': 'main-hud', 'Main menu': 'main-menu' };
-/** The rest, in groups. */
+/** Every screen, in groups. The two that people change most come first. */
 const GROUPS: Record<string, Record<string, api.Kind>> = {
+  'Most used': { 'In-game': 'main-hud', 'Main menu': 'main-menu' },
   'Match screens': {
     Scoreboard: 'scoreboard',
     'Class select': 'class-select',
@@ -50,6 +48,7 @@ const GROUPS: Record<string, Record<string, api.Kind>> = {
   Items: {
     Items: 'items',
     Loadout: 'loadout',
+    Stats: 'stats',
     Backpack: 'backpack',
     Crafting: 'crafting',
     'Mann Co. Store': 'store',
@@ -63,12 +62,23 @@ const GROUPS: Record<string, Record<string, api.Kind>> = {
     'Competitive queue': 'competitive-queue',
     'Mann vs. Machine queue': 'mvm-queue',
     'Advanced options': 'advanced-options',
-    Achievements: 'achievements',
     Contracts: 'contracts',
   },
 };
-const MORE: Record<string, api.Kind> = Object.assign({}, ...Object.values(GROUPS));
-const SCREENS = { ...TABS, ...MORE };
+/** How tall the small view of each screen shape is, so all five fit in a row. */
+const THUMB = 76;
+
+const SCREENS: Record<string, api.Kind> = Object.assign({}, ...Object.values(GROUPS));
+
+/** What a tab remembers about its view while another tab is looked at. */
+export interface Keep {
+  screen: string;
+  shape: number;
+  compact: boolean;
+}
+
+/** How a tab starts. */
+export const firstKeep = (hud: api.Opened): Keep => ({ screen: 'In-game', shape: 2, compact: hud.plays_compact });
 
 const sceneFor = (view: api.View, shape: number, eyes: Eyes) =>
   new Scene(view, SHAPES[shape]!.width, SHAPES[shape]!.height, eyes);
@@ -89,14 +99,23 @@ interface Props {
   hud: api.Opened;
   /** The last thing an AI app did to this HUD. */
   news: api.ChangedByAi | null;
-  onBack: () => void;
+  keep: Keep;
+  onKeep: (keep: Keep) => void;
+  /** The HUD's name or fonts changed, or whether it has unsaved changes. */
+  onHud: (hud: api.Opened, unsaved: boolean) => void;
+  /** Asks to close the tab, so changes can be saved first. Goes up each time. */
+  closing: { asked: number; then: () => void } | null;
+  /** How many things are copied, from any tab. */
+  copied: number;
+  onCopied: (count: number) => void;
 }
 
-export function Viewer({ hud: opened, news, onBack }: Props) {
+export function Viewer({ hud: opened, news, keep, onKeep, onHud, closing, copied, onCopied }: Props) {
   const [hud, setHud] = useState(opened);
-  const [tab, setTab] = useState('In-game');
-  const [shape, setShape] = useState(2);
-  const [compact, setCompact] = useState(opened.plays_compact);
+  const [tab, setTab] = useState(keep.screen in SCREENS ? keep.screen : 'In-game');
+  const [shape, setShape] = useState(keep.shape);
+  const [compact, setCompact] = useState(keep.compact);
+  useEffect(() => onKeep({ screen: tab, shape, compact }), [tab, shape, compact]);
   const [eyes, setEyes] = useState<Eyes>({});
   const [selected, choose] = useState<string | null>(null);
   /** Others chosen along with it, with Shift. */
@@ -124,6 +143,11 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
     setAlso(next);
   };
   const [big, setBig] = useState(false);
+  /** Whether the screen works the way it does in the game, instead of being edited. */
+  const [trying, setTrying] = useState(false);
+  const [playing, setPlaying] = useState<Playing | null>(null);
+  const [events, setEvents] = useState<string[]>([]);
+  const [event, setEvent] = useState('');
   const [advanced, setAdvanced] = useState(false);
   const [file, setFile] = useState<{ file: string; line: number } | null>(null);
   const [moment, setMoment] = useState(USUAL);
@@ -250,11 +274,6 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
     [save, putInGame, setError],
   );
 
-  const leave = (then: () => void) => {
-    if (status.unsaved) setAsking({ what: 'leave', then });
-    else then();
-  };
-
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(null), 8000);
@@ -335,7 +354,11 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
       { label: 'Undo', keys: 'Ctrl Z', disabled: !status.can_undo, onPick: () => void undo() },
       { label: 'Redo', keys: 'Ctrl Y', disabled: !status.can_redo, onPick: () => void redo() },
     ];
-    if (!e || !scene) return [fresh, history];
+    const clip: Item[] = [
+      ...(e ? [{ label: 'Copy', keys: 'Ctrl C', onPick: () => void copy() }] : []),
+      { label: 'Paste', keys: 'Ctrl V', disabled: !copied, onPick: () => void paste() },
+    ];
+    if (!e || !scene) return [fresh, clip, history];
     const group = scene.groupOf(e);
     const written = e.settings.find((s) => s.key.toLowerCase() === 'labeltext')?.value ?? '';
     const own: Item[] = [];
@@ -367,7 +390,7 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
       : e.locked
         ? []
         : [{ label: 'Reset', onPick: () => void change({ do: 'reset', id: e.id }) }];
-    return [own, order, fresh, find, last];
+    return [own, order, clip, fresh, find, last];
   };
 
   // A picture dropped on the chosen picture replaces it. Anywhere else, it
@@ -390,17 +413,95 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
     return () => void stop.then((f) => f());
   }, []);
 
-  const unsaved = useRef(false);
-  unsaved.current = status.unsaved;
+  useEffect(() => onHud(hud, status.unsaved), [hud, status.unsaved]);
+  // The animations that do something on this screen, for the preview.
+  const request = (): api.Request => {
+    const size = SHAPES[shape]!;
+    return { kind: SCREENS[tab]!, compact, moment, width: size.width, height: size.height };
+  };
   useEffect(() => {
-    const appWindow = getCurrentWindow();
-    const stop = appWindow.onCloseRequested((event) => {
-      if (!unsaved.current) return;
-      event.preventDefault();
-      setAsking({ what: 'leave', then: () => void appWindow.destroy() });
-    });
-    return () => void stop.then((f) => f());
-  }, []);
+    setPlaying(null);
+    if (!trying) return;
+    let wanted = true;
+    api.animations(request()).then(
+      (found) => {
+        if (!wanted) return;
+        setEvents(found);
+        setEvent((old) => (found.includes(old) ? old : (found[0] ?? '')));
+      },
+      () => wanted && setEvents([]),
+    );
+    return () => {
+      wanted = false;
+    };
+  }, [trying, tab, shape, compact, version]);
+  const play = async (name: string) => {
+    if (!name) return;
+    try {
+      const motions = await api.animate(request(), name);
+      setPlaying({ motions, began: performance.now() });
+    } catch (e) {
+      setError(api.explain(e));
+    }
+  };
+  // An animation that ends stays where it ended, as in the game.
+  const stopPlaying = useCallback(() => undefined, []);
+  // Nothing stays chosen while trying it out, and Escape goes back to editing.
+  useEffect(() => {
+    if (!trying) return;
+    setSelected(null);
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setTrying(false);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [trying]);
+  /** Opens the screen a button leads to, staying in the preview. */
+  const go = (kind: api.Kind) => {
+    const name = Object.keys(SCREENS).find((n) => SCREENS[n] === kind);
+    if (name) changeTab(name);
+  };
+  // The app asks before a tab closes, or the window does.
+  useEffect(() => {
+    if (!closing) return;
+    // What's on screen may not have caught up with the HUD yet.
+    api.status().then(
+      (now) => (now.unsaved ? setAsking({ what: 'leave', then: closing.then }) : closing.then()),
+      () => closing.then(),
+    );
+  }, [closing?.asked]);
+
+  /** Copies what's chosen, for this tab or another. */
+  const copy = useCallback(async () => {
+    if (!choice) return;
+    const ids = [choice.id, ...also];
+    const size = SHAPES[shape]!;
+    try {
+      const count = await api.copy({ kind: SCREENS[tab]!, compact, moment, width: size.width, height: size.height }, ids);
+      if (count) onCopied(count);
+      else setError('There’s nothing there that can be copied.');
+    } catch (e) {
+      setError(api.explain(e));
+    }
+  }, [choice, also, shape, tab, compact, moment, onCopied, setError]);
+  /** Puts what was copied here, where it was on its own screen. */
+  const paste = useCallback(async () => {
+    await settled();
+    const size = SHAPES[shape]!;
+    try {
+      const pasted = await api.paste(
+        { kind: SCREENS[tab]!, compact, moment, width: size.width, height: size.height },
+        `paste ${Date.now()}`,
+      );
+      editor.setStatus(pasted.status);
+      refresh();
+      const [first, ...rest] = pasted.made;
+      if (first) {
+        choose(first);
+        setAlso(new Set(rest));
+      }
+    } catch (e) {
+      setError(api.explain(e));
+    }
+  }, [settled, shape, tab, compact, moment, refresh, setError, editor.setStatus]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -408,12 +509,16 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
       const ctrl = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
       if (ctrl && key === 's') void save(() => undefined);
+      // A preview only looks; editing waits until it's over.
+      else if (trying) return;
       else if (
         (e.target instanceof HTMLInputElement && e.target.type !== 'checkbox') ||
         e.target instanceof HTMLTextAreaElement ||
         e.target instanceof HTMLSelectElement
       )
         return;
+      else if (ctrl && key === 'c' && choice) void copy();
+      else if (ctrl && key === 'v' && copied) void paste();
       else if (ctrl && key === 'z' && !e.shiftKey) void undo();
       else if (ctrl && (key === 'y' || key === 'z')) void redo();
       else if (key === 'escape') setSelected(null);
@@ -439,7 +544,7 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [asking, choice, also, scene, shape, change, undo, redo, save, setSelected]);
+  }, [asking, choice, also, scene, shape, change, undo, redo, save, setSelected, copy, paste, copied, trying]);
 
   const changeTab = (name: string) => {
     setTab(name);
@@ -459,19 +564,14 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
     <div className="hk viewer">
       <header className="hk-bar">
         <div>
-          <IconButton icon="back" label="Back to start" bare onClick={() => leave(onBack)} />
           <span className="hk-name">{hud.name}</span>
           <span className="muted saved" role="status">
             {status.unsaved ? 'Not saved yet' : hud.folder ? 'Saved' : ''}
           </span>
         </div>
         <div className="screens">
-          <Tabs label="Screens" items={Object.keys(TABS)} value={tab} onChange={changeTab} />
-          <span className="hk-select" data-on={tab in MORE || undefined}>
-            <select aria-label="More screens" value={tab in MORE ? tab : ''} onChange={(e) => changeTab(e.target.value)}>
-              <option value="" disabled>
-                More screens
-              </option>
+          <span className="hk-select" data-on>
+            <select aria-label="Screen" value={tab} onChange={(e) => changeTab(e.target.value)}>
               {Object.entries(GROUPS).map(([group, list]) => (
                 <optgroup key={group} label={group}>
                   {Object.keys(list).map((name) => (
@@ -502,7 +602,7 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
             {scene && (
               <SideList
                 scene={scene}
-                kind={TABS[tab] ?? MORE[tab]!}
+                kind={SCREENS[tab]!}
                 main={main}
                 others={others}
                 selected={selected}
@@ -537,9 +637,45 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
                 {big ? 'Show everything' : 'Bigger view'}
               </Button>
             )}
+            <Button kind={trying ? 'primary' : 'plate'} aria-pressed={trying} onClick={() => setTrying(!trying)}>
+              {trying ? 'Stop preview' : 'Preview'}
+            </Button>
           </div>
+          {trying && (
+            <div className="tools preview-bar" role="toolbar" aria-label="Preview">
+              <span className="muted">Hover, click and scroll as you would in the game.</span>
+              {events.length > 0 && (
+                <>
+                  <span className="hk-select">
+                    <select aria-label="Animation" value={event} onChange={(e) => setEvent(e.target.value)}>
+                      {events.map((name) => (
+                        <option key={name} value={name}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                  </span>
+                  <Button kind="plate" onClick={() => void play(event)}>
+                    {playing ? 'Play again' : 'Play'}
+                  </Button>
+                </>
+              )}
+            </div>
+          )}
           {pretending && tab === 'In-game' && <MomentBar moment={moment} onChange={setMoment} />}
-          {scene && at && (
+          {scene && at && trying && (
+            <Preview
+              scene={scene}
+              kind={loaded.kind}
+              width={at.width}
+              height={at.height}
+              playing={playing}
+              eyes={eyes}
+              onDone={stopPlaying}
+              onGo={go}
+            />
+          )}
+          {scene && at && !trying && (
             <Stage
               scene={scene}
               kind={loaded.kind}
@@ -565,16 +701,30 @@ export function Viewer({ hud: opened, news, onBack }: Props) {
           )}
           {!big && small && (
             <section aria-label="Screen shapes" className="shapes">
+              {problems.some(Boolean) && (
+                <ul className="shape-problems" aria-label="Problems found">
+                  {SHAPES.map((s, i) =>
+                    problems[i] ? (
+                      <li key={s.name}>
+                        <button type="button" onClick={() => setShape(i)}>
+                          <b>{s.name}</b> {problems[i]}
+                        </button>
+                      </li>
+                    ) : null,
+                  )}
+                </ul>
+              )}
               {SHAPES.map((s, i) => (
                 <RatioPreview
                   key={s.name}
                   ratio={s.name}
+                  tall={THUMB}
                   selected={i === shape}
-                  problem={problems[i]}
+                  problem={problems[i] && 'Problems Found'}
                   note="No problems found"
                   onClick={() => setShape(i)}
                 >
-                  <Snapshot scene={small[i]!} kind={loaded!.kind} width={s.width} height={s.height} tall={96} />
+                  <Snapshot scene={small[i]!} kind={loaded!.kind} width={s.width} height={s.height} tall={THUMB} />
                 </RatioPreview>
               ))}
             </section>

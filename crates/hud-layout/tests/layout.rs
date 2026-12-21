@@ -524,3 +524,79 @@ fn friends_lists_fill_in_with_made_up_mercs() {
     assert!(scene.panel(avatar).given.picture.is_some());
     assert_eq!(scene.panel(avatar).rect.height, 18);
 }
+
+#[test]
+fn party_slots_fill_in_wherever_the_menu_puts_them() {
+    let menu = r#""x" {
+        "MainMenuOverride" { "fieldName" "MainMenuOverride" "wide" "f0" "tall" "480" }
+        "PartySlot0" { "ControlName" "CDashboardPartyMember" "fieldName" "PartySlot0"
+            "xpos" "10" "ypos" "300" "wide" "20" "tall" "20" "party_slot" "0" }
+        "PartySlot1" { "ControlName" "CDashboardPartyMember" "fieldName" "PartySlot1"
+            "xpos" "40" "ypos" "300" "wide" "20" "tall" "20" "party_slot" "1" }
+    }"#;
+    let member = r#""x" {
+        "avatar" { "fieldName" "avatar" "wide" "f2" "tall" "f2" "scaleImage" "1" }
+        "EmptyImage" { "ControlName" "ImagePanel" "fieldName" "EmptyImage" "wide" "f2" "tall" "f2"
+            "image" "class_portraits/silhouette_alpha" }
+    }"#;
+    let files = files(&[
+        ("resource/ui/mainmenuoverride.res", menu),
+        (
+            "resource/ui/matchmakingdashboard.res",
+            r#""x" { "TopBar" { "ControlName" "EditablePanel" } }"#,
+        ),
+        ("resource/ui/dashboardpartymember.res", member),
+    ]);
+    let screen = Screen {
+        width: 640,
+        height: 480,
+    };
+    let scene = hud_layout::game::main_menu(&files, screen, &Options::default()).unwrap();
+    let first = scene.find(&["MainMenuOverride", "PartySlot0"]).unwrap();
+    let second = scene.find(&["MainMenuOverride", "PartySlot1"]).unwrap();
+    // The player's own picture in the first, an empty one in the rest.
+    let avatar = scene.child(first, "avatar").unwrap();
+    assert!(scene.panel(avatar).visible);
+    assert!(scene.panel(avatar).given.picture.is_some());
+    assert!(
+        !scene
+            .panel(scene.child(first, "EmptyImage").unwrap())
+            .visible
+    );
+    assert!(
+        scene
+            .panel(scene.child(second, "EmptyImage").unwrap())
+            .visible
+    );
+    assert!(!scene.panel(scene.child(second, "avatar").unwrap()).visible);
+}
+
+#[test]
+fn scoreboards_fill_in_with_made_up_players() {
+    let board = r#""x" {
+        "scores" { "ControlName" "CTFClientScoreBoardDialog" "fieldName" "scoreinfo" "wide" "640" "tall" "480"
+            "avatar_width" "28" "name_width" "118" "score_width" "25" "class_width" "15" "ping_width" "15" }
+        "BluePlayerList" { "ControlName" "SectionedListPanel" "fieldName" "BluePlayerList"
+            "xpos" "5" "ypos" "67" "wide" "310" "tall" "280" "linespacing" "18" "linegap" "5" }
+    }"#;
+    let files = files(&[("resource/ui/scoreboard.res", board)]);
+    let screen = Screen {
+        width: 640,
+        height: 480,
+    };
+    let scene = hud_layout::game::SCOREBOARD
+        .build(&files, screen, &Options::default())
+        .unwrap();
+    let list = scene.find(&["scoreinfo", "BluePlayerList"]).unwrap();
+    let rows: Vec<_> = scene
+        .panels()
+        .filter(|(_, p)| p.parent == Some(list) && p.name.starts_with("Player"))
+        .map(|(id, p)| (id, p.rect))
+        .collect();
+    // As many as fit, one under another with the gap between.
+    assert!(rows.len() >= 10, "{}", rows.len());
+    assert_eq!(rows[1].1.y - rows[0].1.y, 18 + 5);
+    let name = scene.child(rows[0].0, "Name").unwrap();
+    assert!(scene.panel(name).given.words.is_some());
+    assert!(rows.iter().all(|(_, r)| r.y + r.height <= 280));
+}

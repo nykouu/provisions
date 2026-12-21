@@ -81,8 +81,8 @@ pub enum Kind {
     Loading,
     /// Advanced options.
     AdvancedOptions,
-    /// Achievements.
-    Achievements,
+    /// A player's own numbers.
+    Stats,
     /// Contracts.
     Contracts,
     /// Trading.
@@ -110,6 +110,7 @@ impl Kind {
         (Self::CompetitiveQueue, "Competitive queue"),
         (Self::MvmQueue, "Mann vs. Machine queue"),
         (Self::Items, "Items"),
+        (Self::Stats, "Stats"),
         (Self::Loadout, "Loadout"),
         (Self::Backpack, "Backpack"),
         (Self::Crafting, "Crafting"),
@@ -128,7 +129,6 @@ impl Kind {
         (Self::ServerMessage, "Server message"),
         (Self::Loading, "Loading screen"),
         (Self::AdvancedOptions, "Advanced options"),
-        (Self::Achievements, "Achievements"),
         (Self::Contracts, "Contracts"),
         (Self::Trading, "Trading"),
         (Self::NewItem, "New item"),
@@ -144,6 +144,7 @@ impl Kind {
                 | Self::CasualQueue
                 | Self::CompetitiveQueue
                 | Self::MvmQueue
+                | Self::Contracts
         )
     }
 
@@ -154,7 +155,8 @@ impl Kind {
             | Self::FindGame
             | Self::CasualQueue
             | Self::CompetitiveQueue
-            | Self::MvmQueue => return None,
+            | Self::MvmQueue
+            | Self::Contracts => return None,
             Self::Scoreboard => &game::SCOREBOARD,
             Self::ClassSelect => &game::CLASS_SELECT,
             Self::TeamSelect => &game::TEAM_SELECT,
@@ -181,8 +183,7 @@ impl Kind {
             Self::ServerMessage => &game::SERVER_MESSAGE,
             Self::Loading => &game::LOADING,
             Self::AdvancedOptions => &game::ADVANCED_OPTIONS,
-            Self::Achievements => &game::ACHIEVEMENTS,
-            Self::Contracts => &game::CONTRACTS,
+            Self::Stats => &game::STATS,
             Self::Trading => &game::TRADING,
             Self::NewItem => &game::NEW_ITEM,
             Self::ItemPicker => &game::ITEM_PICKER,
@@ -218,6 +219,34 @@ pub struct View {
     pub main: Vec<String>,
     /// The picture behind it all, if the screen has one.
     pub backdrop: Option<String>,
+}
+
+/// How a button changes with the pointer.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct States {
+    /// While the pointer is over it.
+    pub hover: Vec<StateLook>,
+    /// While it's held down.
+    pub press: Vec<StateLook>,
+}
+
+/// How one element looks in a state: only what changes is given.
+#[derive(Clone, Debug, Serialize)]
+pub struct StateLook {
+    /// The element that changes: the button, or the picture inside it.
+    pub id: String,
+    /// Its background.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill: Option<Colour>,
+    /// Its words' colour.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub colour: Option<Colour>,
+    /// Its picture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Shown>,
+    /// Its border.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub border: Option<Shown>,
 }
 
 /// One thing on a screen.
@@ -277,6 +306,15 @@ pub struct Element {
     /// played, such as a second backpack slot or a kill in the kill feed. It
     /// can't be changed or chosen by itself.
     pub sample: bool,
+    /// How it looks under the pointer and while held down, for a preview.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub states: Option<States>,
+    /// The screen it opens when clicked, in a preview.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goes: Option<Kind>,
+    /// Whether what's inside it scrolls, in a preview.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub scrolls: bool,
 }
 
 /// Quick effects, each with its colour and size in pixels.
@@ -376,6 +414,7 @@ pub(crate) fn scene(files: &dyn Files, request: Request) -> Result<Scene, NotFou
             game::competitive_queue(files, screen, &options)
         }
         None if request.kind == Kind::MvmQueue => game::mvm_queue(files, screen, &options),
+        None if request.kind == Kind::Contracts => game::contracts(files, screen, &options),
         None => game::main_hud_with(
             files,
             screen,
@@ -442,6 +481,8 @@ struct MenuButton {
     picture: String,
     /// Whether it shows while nobody's playing.
     at_menu: bool,
+    /// What it tells the game to do.
+    command: String,
 }
 
 impl MenuButtons {
@@ -459,13 +500,54 @@ impl MenuButtons {
                     name: entry.key.clone(),
                     words: text("label"),
                     picture: text("subimage"),
+                    command: text("command"),
                     at_menu: !["OnlyInGame", "OnlyInReplay", "OnlyWhenVREnabled"]
                         .into_iter()
                         .any(is_on),
                 }
             })
-            .collect();
+            .collect::<Vec<MenuButton>>();
+        // Some HUDs draw their own copies of the ways to play on the menu and
+        // give them no command. In the game the real entries from the list
+        // of ways to play sit there instead, so a copy does what the entry
+        // with the same words does.
+        let plays = merge::load(hud, "resource/ui/matchmakingplaylist.res", options)
+            .map(|file| {
+                let mut found = Vec::new();
+                plays_in(&file.entries, &mut found);
+                found
+            })
+            .unwrap_or_default();
+        let mut list = list;
+        for button in &mut list {
+            if button.command.trim() != "0" {
+                continue;
+            }
+            let same =
+                |(words, _): &&(String, String)| words.eq_ignore_ascii_case(button.words.trim());
+            if let Some((_, command)) = plays.iter().find(same) {
+                button.command = command.clone();
+            }
+        }
         Self { list }
+    }
+}
+
+/// The words and commands of the entries in the list of ways to play.
+fn plays_in(entries: &[merge::Entry], found: &mut Vec<(String, String)>) {
+    for entry in entries {
+        let pair = |words: &str, command: &str| {
+            Some((
+                entry.value(words)?.trim().to_owned(),
+                entry.value(command)?.trim().to_owned(),
+            ))
+        };
+        if let Some(play) =
+            pair("labelText", "command").or_else(|| pair("button_token", "button_command"))
+        {
+            found.push(play);
+        }
+        plays_in(entry.entries(), found);
     }
 }
 
@@ -475,6 +557,10 @@ struct Builder<'a> {
     screen: Screen,
     brief: bool,
     moment: Moment,
+    /// The screen being described.
+    kind: Kind,
+    /// What the main menu's buttons tell the game to do, from the other file.
+    commands: HashMap<PanelId, String>,
     ids: HashMap<PanelId, String>,
     /// What the default HUD has on this screen.
     default: HashSet<String>,
@@ -509,6 +595,8 @@ impl<'a> Builder<'a> {
             screen,
             brief: request.brief,
             moment: request.moment,
+            kind: request.kind,
+            commands: HashMap::new(),
             default,
             ids: ids(scene),
             owners: HashMap::new(),
@@ -744,7 +832,10 @@ impl<'a> Builder<'a> {
                 .unwrap_or_default();
             // A model that fills the screen is a backdrop. If its files aren't
             // there, there's nothing to see of it here.
-            let by_game = is_filled_by_game(panel) && model.is_empty();
+            // Once the game's own contents are filled in, they show instead.
+            let filled = is_control(panel, "SectionedListPanel")
+                && self.scene.panels().any(|(_, p)| p.parent == Some(id));
+            let by_game = is_filled_by_game(panel) && model.is_empty() && !filled;
             let backdrop = by_game && panel.rect.width >= screen.width;
             let shown = panel.visible && !is_sometimes(panel) && !backdrop;
             if top && shown && self.scene.visible_rect(id).is_some() {
@@ -805,6 +896,7 @@ impl<'a> Builder<'a> {
             };
             if let Some(&id) = inside.iter().find(named) {
                 added.insert(id, button);
+                self.commands.insert(id, button.command.clone());
             }
         }
         for id in inside {
@@ -957,6 +1049,9 @@ impl<'a> Builder<'a> {
             extras: self.extras(id),
             effect_of: copy_of(self.scene, id).map(|(of, _)| self.ids[&of].clone()),
             sample: false,
+            states: None,
+            goes: None,
+            scrolls: false,
         };
         self.view.elements.push(element);
     }
@@ -1079,9 +1174,18 @@ impl<'a> Builder<'a> {
             .given
             .inset
             .unwrap_or_else(|| panel.setting("textinsetx").map_or(0, units::whole));
+        // A button the game makes on its own has its words in the middle.
+        let usual = if panel.blocks.is_empty() && is_button(panel) {
+            "center"
+        } else {
+            "west"
+        };
         let mut align = panel
-            .setting("textAlignment")
-            .unwrap_or("west")
+            .given
+            .align
+            .as_deref()
+            .or_else(|| panel.setting("textAlignment"))
+            .unwrap_or(usual)
             .to_ascii_lowercase();
         // A check button always puts its box on the left and its words just
         // after it, whatever its file says.
@@ -1177,7 +1281,14 @@ impl<'a> Builder<'a> {
             .or(usual)
             .or(icon.as_deref())
             .or_else(|| panel.setting(self.team_picture(panel)))
-            .or_else(|| panel.setting("image"))?
+            .or_else(|| panel.setting("image"))
+            // A plain image button shows its resting picture until a pointer
+            // is over it.
+            .or_else(|| {
+                panel
+                    .setting("inactiveimage")
+                    .filter(|_| is_control(panel, "ImageButton"))
+            })?
             .trim();
         if name.is_empty() {
             return None;
@@ -1204,7 +1315,10 @@ impl<'a> Builder<'a> {
             .as_deref()
             .filter(|c| c.eq_ignore_ascii_case("CTFProgressBar"));
         let tint = panel
-            .setting("drawcolor")
+            .given
+            .tint
+            .as_deref()
+            .or_else(|| panel.setting("drawcolor"))
             .or_else(|| panel.setting("iconColor").filter(|_| icon.is_some()))
             .or_else(|| button.and_then(|b| b.setting("image_drawcolor")))
             .or(dial.map(|_| "TimerProgress.Active"))
@@ -1213,7 +1327,12 @@ impl<'a> Builder<'a> {
             name: name.to_owned(),
             tint: tint.filter(|&c| c != [255; 4]),
             tiled: number("tileImage") != 0,
-            stretched: sliced || icon.is_some() || !chosen.is_empty() || number("scaleImage") != 0,
+            // What the game's code draws in a place of its own fills it.
+            stretched: sliced
+                || icon.is_some()
+                || !chosen.is_empty()
+                || number("scaleImage") != 0
+                || (panel.blocks.is_empty() && panel.given.picture.is_some()),
             corners: Some(corners).filter(|c| sliced && c.iter().all(|&n| n > 0)),
             turns: if can_turn(panel) {
                 quarter_turns(panel.setting("rotation"))
@@ -1371,6 +1490,8 @@ impl<'a> Builder<'a> {
             .is_none_or(|v| units::whole(v) != 0);
         let colour = if let Some(fill) = panel.given.fill {
             Some(fill)
+        } else if let Some(paint) = &panel.given.paint {
+            scheme.colour(paint)
         } else if let Some(fill) = panel.setting("fillcolor") {
             scheme.colour(fill)
         } else if !paints {
@@ -1468,7 +1589,221 @@ impl<'a> Builder<'a> {
         self.kill_feed();
         self.control_points();
         self.chat();
+        self.preview();
         self.view
+    }
+
+    /// What a preview needs: how buttons change under the pointer, where
+    /// they lead, and what scrolls.
+    fn preview(&mut self) {
+        let scheme = self.hud.scheme();
+        let mut found: Vec<(String, Option<States>, Option<Kind>, bool)> = Vec::new();
+        let at: HashMap<&str, usize> = self
+            .view
+            .elements
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.id.as_str(), i))
+            .collect();
+        for (panel_id, panel) in self.scene.panels() {
+            let Some(id) = self.ids.get(&panel_id) else {
+                continue;
+            };
+            let Some(e) = at.get(id.as_str()).map(|&i| &self.view.elements[i]) else {
+                continue;
+            };
+            let colour = |keys: &[&str], usual: &str| {
+                keys.iter()
+                    .filter_map(|key| panel.setting(key))
+                    .find_map(|value| scheme.colour(value))
+                    .or_else(|| scheme.colour(usual))
+            };
+            let mut states = States::default();
+            let image_button = is_control(panel, "CExImageButton");
+            if is_button(panel) || image_button {
+                for (state, fill, text, border) in [
+                    (
+                        "hover",
+                        "armedBgColor_override",
+                        "armedFgColor_override",
+                        "border_armed",
+                    ),
+                    (
+                        "press",
+                        "depressedBgColor_override",
+                        "depressedFgColor_override",
+                        "border_depressed",
+                    ),
+                ] {
+                    let (usual_fill, usual_text) = if state == "hover" {
+                        ("Button.ArmedBgColor", "Button.ArmedTextColor")
+                    } else {
+                        ("Button.DepressedBgColor", "Button.DepressedTextColor")
+                    };
+                    let look = StateLook {
+                        id: id.clone(),
+                        fill: e.fill.and(colour(&[fill], usual_fill)),
+                        colour: e.text.as_ref().and(colour(&[text], usual_text)),
+                        picture: None,
+                        border: panel
+                            .setting(border)
+                            .and_then(|name| scheme.border(name))
+                            .and_then(|b| self.border_shown(b)),
+                    };
+                    let list = if state == "hover" {
+                        &mut states.hover
+                    } else {
+                        &mut states.press
+                    };
+                    list.push(look);
+                }
+            }
+            if image_button {
+                // The picture inside swaps, and may change colour.
+                let inside = self.scene.panels().find(|(_, p)| {
+                    p.parent == Some(panel_id) && p.name.eq_ignore_ascii_case("SubImage")
+                });
+                if let Some((sub, _)) = inside {
+                    let sub_id = self.ids.get(&sub).cloned();
+                    let shown = sub_id
+                        .as_ref()
+                        .and_then(|i| at.get(i.as_str()))
+                        .and_then(|&i| self.view.elements[i].picture.clone());
+                    if let (Some(sub_id), Some(shown)) = (sub_id, shown) {
+                        for (state, image, tint) in [
+                            ("hover", "image_armed", "image_armedcolor"),
+                            ("press", "image_selected", "image_selectedcolor"),
+                        ] {
+                            let name = panel
+                                .setting(image)
+                                .filter(|n| !n.trim().is_empty())
+                                .or_else(|| {
+                                    (state == "press")
+                                        .then(|| panel.setting("image_armed"))
+                                        .flatten()
+                                })
+                                .filter(|n| !n.trim().is_empty());
+                            let tint = panel.setting(tint).and_then(|c| scheme.colour(c));
+                            if name.is_none() && tint.is_none() {
+                                continue;
+                            }
+                            let mut picture = shown.clone();
+                            if let Some(name) = name {
+                                picture.name = name.trim().to_owned();
+                            }
+                            if let Some(tint) = tint {
+                                picture.tint = Some(tint).filter(|&c| c != [255; 4]);
+                            }
+                            let look = StateLook {
+                                id: sub_id.clone(),
+                                fill: None,
+                                colour: None,
+                                picture: Some(picture),
+                                border: None,
+                            };
+                            if state == "hover" {
+                                states.hover.push(look);
+                            } else {
+                                states.press.push(look);
+                            }
+                        }
+                    }
+                }
+            }
+            if is_control(panel, "ImageButton") {
+                if let (Some(active), Some(shown)) = (panel.setting("activeimage"), &e.picture) {
+                    let mut picture = shown.clone();
+                    picture.name = active.trim().to_owned();
+                    for list in [&mut states.hover, &mut states.press] {
+                        list.push(StateLook {
+                            id: id.clone(),
+                            fill: None,
+                            colour: None,
+                            picture: Some(picture.clone()),
+                            border: None,
+                        });
+                    }
+                }
+            }
+            let has = !states.hover.is_empty() || !states.press.is_empty();
+            let goes = self.goes(panel_id);
+            let scrolls = [
+                "ScrollableEditablePanel",
+                "CScrollableList",
+                "CExScrollingEditablePanel",
+            ]
+            .iter()
+            .any(|c| is_control(panel, c));
+            if has || goes.is_some() || scrolls {
+                found.push((id.clone(), has.then_some(states), goes, scrolls));
+            }
+        }
+        let at: HashMap<String, usize> = self
+            .view
+            .elements
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.id.clone(), i))
+            .collect();
+        for (id, states, goes, scrolls) in found {
+            if let Some(&i) = at.get(&id) {
+                let e = &mut self.view.elements[i];
+                e.states = states;
+                e.goes = goes;
+                e.scrolls = scrolls;
+            }
+        }
+    }
+
+    /// The screen a button opens, from what it tells the game to do.
+    fn goes(&self, id: PanelId) -> Option<Kind> {
+        let panel = self.scene.panel(id);
+        let here = self.kind;
+        // A list entry's button does what the entry says.
+        let command = panel
+            .setting("command")
+            .or_else(|| {
+                let parent = self.scene.panel(panel.parent?);
+                parent.setting("button_command")
+            })
+            // The main menu's buttons do what the other file says.
+            .or_else(|| self.commands.get(&id).map(String::as_str))
+            .or_else(|| self.commands.get(&panel.parent?).map(String::as_str));
+        // Tabs say which page they open.
+        if let Some(words) = panel.given.words.as_deref() {
+            match words {
+                "#Loadout" => return Some(Kind::Items),
+                "#Stats" => return Some(Kind::Stats),
+                _ => {}
+            }
+        }
+        let command = command?.trim().to_ascii_lowercase();
+        let back = || match here {
+            Kind::Loadout | Kind::Backpack | Kind::Crafting | Kind::Stats | Kind::Trading => {
+                Some(Kind::Items)
+            }
+            Kind::CasualQueue | Kind::CompetitiveQueue | Kind::MvmQueue => Some(Kind::FindGame),
+            Kind::MainMenu | Kind::MainHud => None,
+            _ if here.is_menu() || here.page().is_some() => Some(Kind::MainMenu),
+            _ => None,
+        };
+        match command.as_str() {
+            "engine open_charinfo" | "open_charinfo" | "characterloadout" => Some(Kind::Items),
+            "engine open_store" | "open_store" | "startshopping" => Some(Kind::Store),
+            "questlog" | "view_map" | "engine open_quest_log" => Some(Kind::Contracts),
+            "find_game" | "play_competitive_or_casual" => Some(Kind::FindGame),
+            "play_casual" => Some(Kind::CasualQueue),
+            "play_competitive" => Some(Kind::CompetitiveQueue),
+            "play_mvm" | "mannup" => Some(Kind::MvmQueue),
+            "backpack" => Some(Kind::Backpack),
+            "crafting" => Some(Kind::Crafting),
+            "trading" => Some(Kind::Trading),
+            "engine open_matchsettings" => None,
+            c if c.starts_with("loadout ") => Some(Kind::Loadout),
+            "back" | "close" | "nav_close" | "cancel" => back(),
+            _ => None,
+        }
+        .filter(|&to| to != here)
     }
 
     /// Copies of panels that the game draws more of, such as backpack slots.
@@ -1585,15 +1920,26 @@ impl<'a> Builder<'a> {
         let scale = Scale::new(self.screen.height);
         let number = |key: &str| panel.setting(key).map(|v| scale.to_pixels(units::whole(v)));
         let scheme = self.hud.scheme();
+        // Away from the store, slots are left empty: what's in them is the
+        // player's own. An empty slot has the plain border.
+        if self.scene.find(&["store_panel"]).is_none() {
+            let border = scheme.border("BackpackItemBorder");
+            let shown = border.and_then(|b| self.border_shown(b));
+            let lines = self.border_lines(border);
+            for (id, _, _) in slots {
+                if let Some(slot) = self.view.elements.iter_mut().find(|e| &e.id == id) {
+                    slot.by_game = false;
+                    if shown.is_some() || lines.iter().any(|side| !side.is_empty()) {
+                        slot.border.clone_from(&shown);
+                        slot.lines.clone_from(&lines);
+                    }
+                }
+            }
+            return;
+        }
         // Each item's quality picks the colour round it.
-        // A backpack is full of all sorts. Elsewhere, such as a loadout, the
-        // items are plain ones.
-        let backpack = slots.len() > 20;
-        let names: &[&str] = if backpack {
-            &samples::QUALITIES
-        } else {
-            &["Unique"]
-        };
+        // The store's items are plain ones.
+        let names = ["Unique"];
         let qualities: Vec<(Option<Shown>, [Vec<Colour>; 4])> = names
             .iter()
             .map(|name| {
@@ -1604,9 +1950,6 @@ impl<'a> Builder<'a> {
                 )
             })
             .collect();
-        let font = scheme
-            .font("ItemFontAttribSmall", self.screen.height)
-            .or_else(|| scheme.font("Default", self.screen.height));
         let mut items = Vec::new();
         // With stand-ins in them, slots are drawn like any other panel, so
         // they go in front of what they're on.
@@ -1659,38 +2002,7 @@ impl<'a> Builder<'a> {
                 crop: None,
             });
             stand_in(&mut picture);
-            // Some of them are what someone has on.
-            let equipped = (backpack && (i % 7 == 0 || i % 5 == 2)).then(|| {
-                let font = font.as_ref()?;
-                let tall = font.pixels;
-                let inset = scale.to_pixels(2);
-                let mut label = sample_element(
-                    format!("{id}~equipped"),
-                    id,
-                    "Equipped",
-                    "equippedlabel",
-                    [x, y + h - tall - inset, w - inset, tall],
-                    slot.shown,
-                );
-                label.text = Some(Text {
-                    words: self
-                        .hud
-                        .words("ItemPanelEquipped")
-                        .unwrap_or("Equipped")
-                        .to_owned(),
-                    family: font.family.to_owned(),
-                    pixels: font.pixels,
-                    weight: font.weight,
-                    colour: [200, 80, 60, 255],
-                    inset,
-                    across: 2,
-                    effects: font.effects,
-                    down: 1,
-                });
-                Some(label)
-            });
             items.push(picture);
-            items.extend(equipped.flatten());
         }
         self.view.elements.extend(items);
     }
@@ -1749,8 +2061,9 @@ impl<'a> Builder<'a> {
             .scene
             .find(&["HudChat", "HudChatHistory"])
             .unwrap_or(chat);
-        // They go with the chat as a whole, which is what's listed.
-        let Some(history) = self.ids.get(&chat).cloned() else {
+        // They go with the history, where their font is chosen, or with the
+        // chat as a whole if there's no file for it.
+        let Some(history) = self.ids.get(&id).or_else(|| self.ids.get(&chat)).cloned() else {
             return;
         };
         let Some(shown) = self
@@ -1788,7 +2101,9 @@ impl<'a> Builder<'a> {
             .into_iter()
             .enumerate()
             {
-                let wide = samples::width_of(text, font.pixels);
+                // Bold letters are wider.
+                let bold = if font.weight >= 600 { 1.15 } else { 1.0 };
+                let wide = (samples::width_of(text, font.pixels) as f32 * bold).round() as i32;
                 let mut piece = sample_element(
                     format!("{history}~chat{row}{part}"),
                     &history,
@@ -1935,6 +2250,9 @@ impl<'a> Builder<'a> {
                     extras: Extras::default(),
                     effect_of: None,
                     sample: true,
+                    states: None,
+                    goes: None,
+                    scrolls: false,
                 });
             };
             add(
@@ -2019,6 +2337,9 @@ fn sample_element(
         extras: Extras::default(),
         effect_of: None,
         sample: true,
+        states: None,
+        goes: None,
+        scrolls: false,
     }
 }
 
@@ -2257,4 +2578,140 @@ pub(crate) fn ids(scene: &Scene) -> HashMap<PanelId, String> {
         ids.insert(id, path);
     }
     ids
+}
+
+/// One change an animation makes to an element, for a preview to play.
+#[derive(Clone, Debug, Serialize)]
+pub struct Motion {
+    /// The element it changes.
+    pub id: String,
+    /// What changes: `x`, `y`, `w`, `h`, `alpha`, `fg`, `bg` or `visible`.
+    pub property: String,
+    /// What a number becomes: pixels on the screen, or 0 to 255.
+    pub to: f64,
+    /// What a colour becomes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub colour: Option<Colour>,
+    /// How it gets there, as the game names it, in lower case.
+    pub curve: String,
+    /// The curve's own number, such as how fast a pulse is.
+    pub param: f32,
+    /// When it starts, in seconds.
+    pub start: f32,
+    /// How long it takes, in seconds.
+    pub duration: f32,
+}
+
+/// The animations that change something on a screen, by name.
+pub fn animations(hud: &Hud, request: Request) -> Result<Vec<String>, NotFound> {
+    let scene = scene(hud, request)?;
+    let names: HashSet<String> = scene
+        .panels()
+        .map(|(_, p)| p.name.to_ascii_lowercase())
+        .collect();
+    let library = hud_layout::animations::Library::read(hud);
+    let mut out: Vec<String> = library
+        .names()
+        .filter(|event| {
+            library
+                .panels(event)
+                .iter()
+                .any(|p| names.contains(&p.to_ascii_lowercase()))
+        })
+        .map(str::to_owned)
+        .collect();
+    out.sort_by_key(|e| e.to_ascii_lowercase());
+    Ok(out)
+}
+
+/// What an animation does to the elements on a screen, over time.
+pub fn animate(hud: &Hud, request: Request, event: &str) -> Result<Vec<Motion>, NotFound> {
+    let scene = scene(hud, request)?;
+    let ids = ids(&scene);
+    let scale = scene.scale();
+    let scheme = hud.scheme();
+    let mut out = Vec::new();
+    for step in hud_layout::animations::timeline(hud, event) {
+        let found: Vec<PanelId> = scene
+            .panels()
+            .filter(|(_, p)| p.name.eq_ignore_ascii_case(&step.panel))
+            .map(|(id, _)| id)
+            .collect();
+        for panel in found {
+            let Some(id) = ids.get(&panel) else {
+                continue;
+            };
+            let rect = scene.panel(panel).rect;
+            let on_screen = scene.screen_rect(panel);
+            let space = scene
+                .panel(panel)
+                .parent
+                .map_or(scene.panel(Scene::ROOT).rect, |p| scene.panel(p).rect);
+            let space = units::Space {
+                width: space.width,
+                height: space.height,
+            };
+            let mut push = |property: &str, to: f64, colour: Option<Colour>| {
+                out.push(Motion {
+                    id: id.clone(),
+                    property: property.to_owned(),
+                    to,
+                    colour,
+                    curve: step.curve.clone(),
+                    param: step.param,
+                    start: step.start,
+                    duration: step.duration,
+                });
+            };
+            let value = step.value.as_str();
+            let mut pair = value.split_whitespace();
+            match step.property.as_str() {
+                "xpos" => {
+                    let x = units::position(value, rect.width, space.width, scale);
+                    push("x", f64::from(on_screen.x + x - rect.x), None);
+                }
+                "ypos" => {
+                    let y = units::position(value, rect.height, space.height, scale);
+                    push("y", f64::from(on_screen.y + y - rect.y), None);
+                }
+                "position" => {
+                    if let (Some(x), Some(y)) = (pair.next(), pair.next()) {
+                        let x = units::position(x, rect.width, space.width, scale);
+                        let y = units::position(y, rect.height, space.height, scale);
+                        push("x", f64::from(on_screen.x + x - rect.x), None);
+                        push("y", f64::from(on_screen.y + y - rect.y), None);
+                    }
+                }
+                "wide" | "tall" | "size" => {
+                    let (w, h) = match step.property.as_str() {
+                        "wide" => (Some(value), None),
+                        "tall" => (None, Some(value)),
+                        _ => (pair.next(), pair.next()),
+                    };
+                    let (width, height) =
+                        units::size(w, h, (rect.width, rect.height), space, scale);
+                    if w.is_some() {
+                        push("w", f64::from(width), None);
+                    }
+                    if h.is_some() {
+                        push("h", f64::from(height), None);
+                    }
+                }
+                "alpha" => push("alpha", f64::from(units::whole(value)), None),
+                "visible" => push("visible", f64::from(units::whole(value)), None),
+                "fgcolor" | "bgcolor" => {
+                    if let Some(colour) = scheme.colour(value) {
+                        let what = if step.property == "fgcolor" {
+                            "fg"
+                        } else {
+                            "bg"
+                        };
+                        push(what, 0.0, Some(colour));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(out)
 }

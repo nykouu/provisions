@@ -63,6 +63,12 @@ export function Details(props: Props) {
   }
   const { id, source } = choice;
   const button = imageButton(scene, choice);
+  // What the game writes in it, like chat, is shown by stand-ins, but the
+  // font is its own.
+  const written =
+    choice.settings.some((s) => s.key.toLowerCase() === 'font')
+      ? scene.listed(choice.id).find((e) => e.sample && e.text)?.text
+      : undefined;
   const group = scene.groupOf(choice);
   const everything = scene.parts(id);
   const parts = everything.filter((p) => scene.isOn(p));
@@ -173,6 +179,24 @@ export function Details(props: Props) {
           <p className="muted">
             On a {props.screen.width} × {props.screen.height} screen. TF2 rounds these to steps of {step} pixels.
           </p>
+        </section>
+      )}
+      {!choice.locked && !choice.text && written && (
+        <section>
+          <h2 className="hk-label">Letters</h2>
+          <Button kind="plate" wide icon="text" align="left" onClick={() => props.onFont({ ...choice, text: written })}>
+            {written.family}
+          </Button>
+          <div className="stepper">
+            <Button kind="plate" onClick={() => letters(Math.max(1, written.pixels - 1))}>
+              &minus;
+            </Button>
+            <NumberBox label="Size" unit="px" min={1} max={1000} value={written.pixels} onChange={letters} />
+            <Button kind="plate" onClick={() => letters(written.pixels + 1)}>
+              +
+            </Button>
+          </div>
+          <p className="muted">The game writes these with its own colours.</p>
         </section>
       )}
       {!choice.locked && choice.text && everything.length === 0 && (

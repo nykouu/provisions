@@ -504,7 +504,19 @@ impl Like<'_> {
             .filter(|w| self.units.is_none() || w.value("yres").is_none())
             .collect();
         if kept.is_empty() {
-            kept.extend(ways().next());
+            // The one for the screen being edited, since that's what the
+            // person was looking at.
+            let height = self.pixels.map_or(1080, |(_, height)| height);
+            let covers = |way: &&Entry| {
+                let range: Vec<i32> = way
+                    .value("yres")
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .filter_map(|n| n.parse().ok())
+                    .collect();
+                matches!(range[..], [low, high] if low <= height && height <= high)
+            };
+            kept.extend(ways().find(covers).or_else(|| ways().next_back()));
         }
         // The game uses the first one that fits, so exact sizes go first.
         let mut ways = Vec::new();

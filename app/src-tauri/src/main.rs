@@ -6,11 +6,13 @@
 // Stops an extra console window on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::{fs, io};
 
 use hud_core::assets::{self, Installed as Typefaces, InstalledFont};
+use hud_core::clipboard::{self, Clipboard};
 use hud_core::edit::{Change, Status};
 use hud_core::save::{self, Backups, SaveError};
 use hud_core::view::{self, Request, View};
@@ -22,25 +24,60 @@ use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
-/// The HUD that's open.
+/// The HUDs that are open, one in each tab. The one in the tab being looked
+/// at is the one everything works on.
 #[derive(Default)]
-struct Open(Mutex<Option<Hud>>);
+struct Open(Mutex<Huds>);
+
+#[derive(Default)]
+struct Huds {
+    /// The HUD in the tab being looked at.
+    current: Option<Hud>,
+    /// That tab.
+    tab: Option<u32>,
+    /// The HUDs in the other tabs.
+    parked: HashMap<u32, Hud>,
+    /// The number for the next tab.
+    next: u32,
+}
+
+impl Huds {
+    /// Puts a newly opened HUD in a tab of its own, and looks at that tab.
+    fn add(&mut self, hud: Hud) -> u32 {
+        self.park();
+        let tab = self.next;
+        self.next += 1;
+        (self.current, self.tab) = (Some(hud), Some(tab));
+        tab
+    }
+
+    /// Moves the HUD being looked at out of the way.
+    fn park(&mut self) {
+        if let (Some(hud), Some(tab)) = (self.current.take(), self.tab.take()) {
+            self.parked.insert(tab, hud);
+        }
+    }
+}
 
 impl Open {
-    fn lock(&self) -> MutexGuard<'_, Option<Hud>> {
+    fn lock(&self) -> MutexGuard<'_, Huds> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn edit<T>(&self, work: impl FnOnce(&mut Hud) -> Result<T, String>) -> Result<T, String> {
-        work(self.lock().as_mut().ok_or("No HUD is open.")?)
+        work(self.lock().current.as_mut().ok_or("No HUD is open.")?)
     }
 
     fn with<T>(&self, work: impl FnOnce(&Hud) -> Option<T>) -> Result<T, String> {
-        let hud = self.lock();
-        let hud = hud.as_ref().ok_or("No HUD is open.")?;
+        let huds = self.lock();
+        let hud = huds.current.as_ref().ok_or("No HUD is open.")?;
         work(hud).ok_or_else(|| "That file isn't there any more.".to_owned())
     }
 }
+
+/// What was copied last, from whichever HUD.
+#[derive(Default)]
+struct Copied(Mutex<Clipboard>);
 
 #[derive(Serialize)]
 struct Found {
@@ -95,6 +132,8 @@ impl Installed {
 
 #[derive(Clone, Serialize)]
 struct Opened {
+    /// The tab it's open in.
+    tab: u32,
     name: String,
     /// `None` for the default HUD.
     folder: Option<PathBuf>,
@@ -111,14 +150,79 @@ fn open(game: PathBuf, folder: Option<PathBuf>, state: State<Open>) -> Result<Op
         Some(folder) => Hud::open(game, &folder).map_err(|e| e.to_string())?,
         None => Hud::default_for(game),
     };
-    let opened = Opened::new(&hud);
-    *state.lock() = Some(hud);
+    let mut huds = state.lock();
+    let tab = huds.next;
+    let opened = Opened::new(&hud, tab);
+    huds.add(hud);
     Ok(opened)
 }
 
+/// Looks at another tab's HUD.
+#[tauri::command(async)]
+fn focus(tab: u32, state: State<Open>) -> Result<(), String> {
+    let mut huds = state.lock();
+    if huds.tab == Some(tab) {
+        return Ok(());
+    }
+    let hud = huds
+        .parked
+        .remove(&tab)
+        .ok_or("That HUD isn't open any more.")?;
+    huds.park();
+    (huds.current, huds.tab) = (Some(hud), Some(tab));
+    Ok(())
+}
+
+/// Copies things from the HUD being looked at. Says how many.
+#[tauri::command(async)]
+fn copy(
+    request: Request,
+    ids: Vec<String>,
+    state: State<Open>,
+    copied: State<Copied>,
+) -> Result<usize, String> {
+    let board = state.edit(|hud| clipboard::copy(hud, request, &ids))?;
+    let count = board.items.len();
+    if count > 0 {
+        *copied.0.lock().unwrap_or_else(PoisonError::into_inner) = board;
+    }
+    Ok(count)
+}
+
+/// What pasting made.
+#[derive(Serialize)]
+struct Pasted {
+    status: Status,
+    made: Vec<String>,
+}
+
+/// Puts what was copied last into the HUD being looked at.
+#[tauri::command(async)]
+fn paste(
+    request: Request,
+    label: String,
+    state: State<Open>,
+    copied: State<Copied>,
+) -> Result<Pasted, String> {
+    let board = copied
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    if board.is_empty() {
+        return Err("Nothing has been copied yet.".to_owned());
+    }
+    state.edit(|hud| {
+        let (status, made) =
+            clipboard::paste(hud, request, &board, &label).map_err(|e| e.to_string())?;
+        Ok(Pasted { status, made })
+    })
+}
+
 impl Opened {
-    fn new(hud: &Hud) -> Self {
+    fn new(hud: &Hud, tab: u32) -> Self {
         Self {
+            tab,
             name: hud.name().to_owned(),
             folder: hud.folder().map(Path::to_path_buf),
             fonts: hud.fonts().to_vec(),
@@ -212,14 +316,41 @@ fn fonts(state: State<Open>) -> Result<Vec<Font>, String> {
 
 /// Forgets the open HUD, along with any changes that weren't saved.
 #[tauri::command(async)]
-fn close(state: State<Open>) {
-    *state.lock() = None;
+fn close(tab: u32, state: State<Open>) {
+    let mut huds = state.lock();
+    if huds.tab == Some(tab) {
+        (huds.current, huds.tab) = (None, None);
+    } else {
+        huds.parked.remove(&tab);
+    }
 }
 
 /// The text files that the open HUD has, or could have.
 #[tauri::command(async)]
 fn text_files(state: State<Open>) -> Result<Vec<(String, Owner)>, String> {
     state.with(|hud| Some(hud.text_files()))
+}
+
+/// The animations that change something on a screen.
+#[tauri::command(async)]
+fn animations(request: Request, state: State<Open>) -> Result<Vec<String>, String> {
+    state.edit(|hud| view::animations(hud, request).map_err(|e| e.to_string()))
+}
+
+/// What an animation does to a screen over time.
+#[tauri::command(async)]
+fn animate(
+    request: Request,
+    event: String,
+    state: State<Open>,
+) -> Result<Vec<view::Motion>, String> {
+    state.edit(|hud| view::animate(hud, request, &event).map_err(|e| e.to_string()))
+}
+
+/// Whether the HUD being looked at can undo, redo, or has unsaved changes.
+#[tauri::command(async)]
+fn status(state: State<Open>) -> Result<Status, String> {
+    state.edit(|hud| Ok(hud.status()))
 }
 
 #[tauri::command(async)]
@@ -259,6 +390,7 @@ fn save(
     state: State<Open>,
 ) -> Result<Saving, String> {
     let backups = backups(&app)?;
+    let tab = state.lock().tab.unwrap_or_default();
     state.edit(|hud| {
         let mut restart = false;
         if let Some(name) = name {
@@ -274,7 +406,7 @@ fn save(
                         .any(|k| file.contains(k))
                 });
                 Ok(Saving::Saved {
-                    hud: Opened::new(hud),
+                    hud: Opened::new(hud, tab),
                     status: hud.status(),
                     backup: saved.backup,
                     restart,
@@ -428,12 +560,22 @@ fn listen(app: &AppHandle) -> Result<Listening, String> {
             ..server(&data)
         };
         let state = app.state::<Open>();
-        let mut hud = state.lock();
-        let (answer, effect) = server.handle(message, &mut hud);
+        let mut huds = state.lock();
+        let (answer, effect) = server.handle(message, &mut huds.current);
+        if effect.opened {
+            // What was open stays open in its tab, and the new one gets its
+            // own.
+            if let (Some(old), Some(tab)) = (effect.replaced, huds.tab) {
+                huds.parked.insert(tab, old);
+            }
+            huds.tab = Some(huds.next);
+            huds.next += 1;
+        }
         if effect.opened || effect.changed {
-            if let Some(hud) = hud.as_ref() {
+            let tab = huds.tab.unwrap_or_default();
+            if let Some(hud) = huds.current.as_ref() {
                 let news = ChangedByAi {
-                    hud: Opened::new(hud),
+                    hud: Opened::new(hud, tab),
                     status: hud.status(),
                     another: effect.opened,
                 };
@@ -477,8 +619,8 @@ fn backups(app: &AppHandle) -> Result<Backups, String> {
 /// Describes one screen of the open HUD.
 #[tauri::command(async)]
 fn describe(request: Request, state: State<Open>) -> Result<View, String> {
-    let hud = state.lock();
-    let hud = hud.as_ref().ok_or("No HUD is open.")?;
+    let huds = state.lock();
+    let hud = huds.current.as_ref().ok_or("No HUD is open.")?;
     view::describe(hud, request).map_err(|e| e.to_string())
 }
 
@@ -565,6 +707,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(Open::default())
+        .manage(Copied::default())
         .manage(Computer::default())
         .manage(Ai::default())
         .setup(|app| {
@@ -578,6 +721,12 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             find,
             open,
+            focus,
+            status,
+            animations,
+            animate,
+            copy,
+            paste,
             describe,
             font,
             picture,

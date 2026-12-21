@@ -15,12 +15,15 @@ use hud_core::Hud;
 use serde_json::{json, Value};
 
 /// What a message did to the open HUD, so that a window can keep up.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Default)]
 pub struct Effect {
     /// Another HUD is open now.
     pub opened: bool,
     /// The HUD was changed or saved.
     pub changed: bool,
+    /// The HUD that was open before another was opened, for a window that
+    /// keeps both.
+    pub replaced: Option<Hud>,
 }
 
 /// Answers messages from an AI app.
